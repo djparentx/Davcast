@@ -22,6 +22,7 @@
 #include "glcache.h"
 #include "gles.h"
 #include "hw/pvr/Renderer_if.h"
+#include "ui/perf_counters.h"
 
 #ifndef GL_CLAMP_TO_BORDER
 #define GL_CLAMP_TO_BORDER 0x812D
@@ -72,7 +73,16 @@ void OpenGLDriver::renderDrawData(ImDrawData* drawData, bool gui_open)
 void OpenGLDriver::present()
 {
 	if (frameRendered)
+	{
+		// TEMPORARY diagnostics: DAVCAST_DIAG_FINISH=1 splits GPU time from the swap
+		if (perf::diagFinishEnabled())
+		{
+			const perf::Clock::time_point finishStart = perf::Clock::now();
+			glFinish();
+			perf::addFinishTime(perf::elapsedMs(finishStart));
+		}
 		GLGraphicsContext::Instance()->swap();
+	}
 	frameRendered = false;
 }
 

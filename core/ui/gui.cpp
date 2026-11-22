@@ -1470,6 +1470,7 @@ static std::string getFPSNotification()
 		message += text;
 		snprintf(text, sizeof(text), "\nGPU sync waits: %.2fms/frame", perf::getSyncWaitAvg());
 		message += text;
+		message += perf::getDiagText();
 	}
 	if (!message.empty() && message[0] == '\n')
 		message.erase(0, 1);
@@ -1522,8 +1523,10 @@ void gui_draw_osd()
 }
 
 void gui_display_osd() {
+	const perf::Clock::time_point osdStart = perf::Clock::now();
 	gui_draw_osd();
 	gui_endFrame(gui_is_open());
+	perf::addOsdTime(perf::elapsedMs(osdStart));
 }
 
 void gui_display_profiler()

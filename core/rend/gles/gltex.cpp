@@ -122,8 +122,10 @@ void TextureCacheData::UploadToGPUGl4(int width, int height, const u8 *temp_tex_
 
 void TextureCacheData::UploadToGPU(int width, int height, const u8 *temp_tex_buffer, bool mipmapped, bool mipmapsIncluded)
 {
+	const perf::Clock::time_point uploadStart = perf::Clock::now();
 	((*this).*uploadToGpu)(width, height, temp_tex_buffer, mipmapped, mipmapsIncluded);
 	glCheck();
+	perf::addTexUpload(perf::elapsedMs(uploadStart));
 }
 	
 void TextureCacheData::setUploadToGPUFlavor()
@@ -288,7 +290,10 @@ BaseTextureCacheData *OpenGLRenderer::GetTexture(TSP tsp, TCW tcw, int area)
 	//update if needed
 	if (tf->NeedsUpdate())
 	{
-		if (!tf->Update())
+		const perf::Clock::time_point updateStart = perf::Clock::now();
+		const bool updated = tf->Update();
+		perf::addTexUpdate(perf::elapsedMs(updateStart));
+		if (!updated)
 			tf = nullptr;
 	}
 	else if (tf->IsCustomTextureAvailable())
