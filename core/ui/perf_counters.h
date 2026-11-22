@@ -16,6 +16,7 @@
 */
 #pragma once
 #include <chrono>
+#include <string>
 
 // Performance counters for the on-screen diagnostics overlay.
 // Modeled on DavStation's System::UpdatePerformanceCounters().
@@ -46,8 +47,39 @@ float getMaxFrameTime();
 float getPresentAvg();
 float getPresentMax();
 float getSyncWaitAvg();
+
+// TEMPORARY diagnostics, remove after optimization
+bool diagFinishEnabled();
+void addFinishTime(double ms);
+void addProcessTime(double ms);
+void addRenderTime(double ms);
+void addOsdTime(double ms);
+void addTexUpdate(double ms);
+void addTexUpload(double ms);
+void onRenderedFrame();
+void addEmuRenderWait(double ms);
+void addEmuAudioWait(double ms);
+void onTaFrame(bool skipped);
+void onBlockCompiled();
+void onCacheFlush();
+void onBlockCheckFail();
+std::string getDiagText();
 #else
 inline void onVblank() {}
 inline void addSyncWait(double) {}
+inline bool diagFinishEnabled() { return false; }
+inline void addFinishTime(double) {}
+inline void addProcessTime(double) {}
+inline void addRenderTime(double) {}
+inline void addOsdTime(double) {}
+inline void addTexUpdate(double) {}
+inline void addTexUpload(double) {}
+inline void onRenderedFrame() {}
+inline void addEmuRenderWait(double) {}
+inline void addEmuAudioWait(double) {}
+inline void onTaFrame(bool) {}
+inline void onBlockCompiled() {}
+inline void onCacheFlush() {}
+inline void onBlockCheckFail() {}
 #endif
 }
