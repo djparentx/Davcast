@@ -1,6 +1,7 @@
 #pragma once
 #include "wsi/gl_context.h"
 #include <map>
+#include "ui/perf_counters.h"
 
 #define TEXTURE_ID_CACHE_SIZE 32
 
@@ -12,6 +13,7 @@ public:
 		if (target == GL_TEXTURE_2D && !_disable_cache) {
 			if (texture != _texture) {
 				glBindTexture(target, texture);
+				perf::glStat(perf::GlTexBind);
 				_texture = texture;
 			}
 		}
@@ -24,6 +26,7 @@ public:
 			_src_blend_factor = sfactor;
 			_dst_blend_factor = dfactor;
 			glBlendFunc(sfactor, dfactor);
+			perf::glStat(perf::GlState);
 		}
 	}
 
@@ -41,6 +44,7 @@ public:
 		if (mode != _cull_face || _disable_cache) {
 			_cull_face = mode;
 			glCullFace(mode);
+			perf::glStat(perf::GlState);
 		}
 	}
 
@@ -58,6 +62,7 @@ public:
 		if (func != _depth_func || _disable_cache) {
 			_depth_func = func;
 			glDepthFunc(func);
+			perf::glStat(perf::GlState);
 		}
 	}
 
@@ -65,6 +70,7 @@ public:
 		if (flag != _depth_mask || _disable_cache) {
 			_depth_mask = flag;
 			glDepthMask(flag);
+			perf::glStat(perf::GlState);
 		}
 	}
 
@@ -80,6 +86,7 @@ public:
 		if (program != _program || _disable_cache) {
 			_program = program;
 			glUseProgram(program);
+			perf::glStat(perf::GlProgram);
 		}
 	}
 
@@ -90,6 +97,7 @@ public:
 			_stencil_fmask = mask;
 
 			glStencilFunc(func, ref, mask);
+			perf::glStat(perf::GlState);
 		}
 	}
 
@@ -100,6 +108,7 @@ public:
 			_stencil_dppass = dppass;
 
 			glStencilOp(sfail, dpfail, dppass);
+			perf::glStat(perf::GlState);
 		}
 	}
 
@@ -107,6 +116,7 @@ public:
 		if (_stencil_mask != mask || _disable_cache) {
 			_stencil_mask = mask;
 			glStencilMask(mask);
+			perf::glStat(perf::GlState);
 		}
 	}
 
@@ -151,6 +161,7 @@ public:
 			}
 		}
 		glTexParameteri(target, pname, param);
+		perf::glStat(perf::GlTexParam);
 	}
 
 	GLuint GenTexture() {
@@ -251,6 +262,7 @@ private:
 			if (*pCap == value && !_disable_cache)
 				return;
 			*pCap = value;
+			perf::glStat(perf::GlState);
 		}
 		switch (cap) {
 		case GL_BLEND:

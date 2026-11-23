@@ -168,6 +168,10 @@ void SetGPState(const PolyParam* gp,u32 cflip=0)
 	glcache.UseProgram(CurrentShader->program);
 	if (CurrentShader->trilinear_alpha != -1)
 		glUniform1f(CurrentShader->trilinear_alpha, trilinear_alpha);
+	{
+		glUniform1f(CurrentShader->trilinear_alpha, trilinear_alpha);
+		perf::glStat(perf::GlUniform);
+	}
 	if (gpuPalette != 0)
 	{
 		int paletteIndex;
@@ -176,16 +180,21 @@ void SetGPState(const PolyParam* gp,u32 cflip=0)
 		else
 			paletteIndex = (gp->tcw.PalSelect >> 4) << 8;
 		glUniform1i(CurrentShader->palette_index, paletteIndex);
+		perf::glStat(perf::GlUniform);
 		if (gpuPalette == 2 && CurrentShader->texSize != -1)
 		{
 			float texSize[] { (float)texture->width, (float)texture->height };
 			glUniform2fv(CurrentShader->texSize, 1, texSize);
+			perf::glStat(perf::GlUniform);
 		}
 	}
 
 	if (clipmode == TileClipping::Inside)
+	{
 		glUniform4f(CurrentShader->pp_ClipTest, (float)clip_rect.origin.x, (float)clip_rect.origin.y,
 				(float)clip_rect.bottomRight().x, (float)clip_rect.bottomRight().y);
+		perf::glStat(perf::GlUniform);
+	}
 
 	if (config::ModifierVolumes)
 	{
@@ -231,7 +240,10 @@ void SetGPState(const PolyParam* gp,u32 cflip=0)
 
 #ifdef GL_TEXTURE_LOD_BIAS
 		if (!gl.is_gles && gl.gl_major >= 3 && mipmapped)
+		{
 			glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_LOD_BIAS, D_Adjust_LoD_Bias[gp->tsp.MipMapD]);
+			perf::glStat(perf::GlTexParamF);
+		}
 #endif
 
 		if (gl.max_anisotropy > 1.f)
@@ -240,12 +252,16 @@ void SetGPState(const PolyParam* gp,u32 cflip=0)
 			{
 				glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY,
 						std::min<float>(config::AnisotropicFiltering, gl.max_anisotropy));
+				perf::glStat(perf::GlTexParamF);
 				// Set the recommended minification filter for best results
 				if (mipmapped && Type != ListType_Punch_Through)
 					glcache.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
 			}
 			else
+			{
 				glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY, 1.f);
+				perf::glStat(perf::GlTexParamF);
+			}
 		}
 	}
 
@@ -296,15 +312,23 @@ void DrawList(const std::vector<PolyParam>& gply, int first, int count)
 
 	for (; count > 0; count--, params++)
 	{
+		perf::glStat(perf::GlPoly);
 		if (params->count < 3)
+		{
+			perf::glStat(perf::GlPolySkip);
 			continue;
+		}
 		if ((Type == ListType_Opaque || (Type == ListType_Translucent && !SortingEnabled))
 				&& params->isp.DepthMode == 0)
+		{
 			// depthFunc = never
+			perf::glStat(perf::GlPolySkip);
 			continue;
+		}
 		SetGPState<Type,SortingEnabled>(params);
 		glDrawElements(GL_TRIANGLE_STRIP, params->count, gl.index_type,
 				(GLvoid*)(gl.get_index_size() * params->first)); glCheck();
+		perf::glStat(perf::GlDraw);
 	}
 }
 
@@ -323,6 +347,8 @@ static void drawSorted(int first, int count, bool multipass)
 		SetGPState<ListType_Translucent,true>(params);
 		glDrawElements(GL_TRIANGLES, gl.rendContext->sortedTriangles[p].count, gl.index_type,
 				(GLvoid*)(gl.get_index_size() * gl.rendContext->sortedTriangles[p].first));
+		perf::glStat(perf::GlPoly);
+		perf::glStat(perf::GlDraw);
 	}
 
 	if (multipass && config::TranslucentPolygonDepthMask)
@@ -352,6 +378,7 @@ static void drawSorted(int first, int count, bool multipass)
 
 				glDrawElements(GL_TRIANGLES, gl.rendContext->sortedTriangles[p].count, gl.index_type,
 						(GLvoid*)(gl.get_index_size() * gl.rendContext->sortedTriangles[p].first));
+				perf::glStat(perf::GlDraw);
 			}
 		}
 		glcache.StencilMask(0xFF);
@@ -556,12 +583,14 @@ void DrawModVols(int first, int count)
 			SetMVS_Mode(Xor, param.isp);	// XOR'ing (closed volume)
 
 		glDrawArrays(GL_TRIANGLES, param.first * 3, param.count * 3);
+		perf::glStat(perf::GlDraw);
 
 		if (mv_mode == 1 || mv_mode == 2)
 		{
 			// Sum the area
 			SetMVS_Mode(mv_mode == 1 ? Inclusion : Exclusion, param.isp);
 			glDrawArrays(GL_TRIANGLES, mod_base * 3, (param.first + param.count - mod_base) * 3);
+			perf::glStat(perf::GlDraw);
 			mod_base = -1;
 		}
 	}
@@ -587,6 +616,7 @@ void DrawModVols(int first, int count)
 
 	SetupMainVBO();
 	glDrawArrays(GL_TRIANGLE_STRIP,0,4);
+	perf::glStat(perf::GlDraw);
 
 	//restore states
 	glcache.Enable(GL_DEPTH_TEST);

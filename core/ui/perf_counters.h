@@ -29,6 +29,20 @@ inline double elapsedMs(Clock::time_point start) {
 	return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
 }
 
+// TEMPORARY diagnostics: GL renderer event counters, averaged per rendered frame
+enum GlStat {
+	GlDraw,			// glDrawElements / glDrawArrays calls
+	GlPoly,			// polygon params walked by the draw lists
+	GlPolySkip,		// polygon params skipped (merged, too small or depth never)
+	GlProgram,		// glUseProgram calls that reached the driver
+	GlTexBind,		// glBindTexture calls that reached the driver
+	GlTexParam,		// glTexParameteri calls that reached the driver
+	GlTexParamF,	// uncached glTexParameterf calls
+	GlUniform,		// glUniform calls in SetGPState
+	GlState,		// other state calls that reached the driver (blend, depth, stencil, cull, enable)
+	GlStatCount
+};
+
 #ifndef LIBRETRO
 // emulation thread, once per emulated vblank
 void onVblank();
@@ -66,6 +80,8 @@ void onCacheFlush();
 void onBlockCheckFail();
 void addAicaWait(double ms);
 void setAicaCpuNs(u64 ns);
+// render thread, GL renderer: count one GL event
+void glStat(GlStat stat);
 std::string getDiagText();
 #else
 inline void onVblank() {}
@@ -84,5 +100,6 @@ inline void onTaFrame(bool) {}
 inline void onBlockCompiled() {}
 inline void onCacheFlush() {}
 inline void onBlockCheckFail() {}
+inline void glStat(GlStat) {}
 #endif
 }

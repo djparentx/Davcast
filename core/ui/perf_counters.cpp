@@ -75,6 +75,9 @@ static std::atomic<u64> aicaWaitNs { 0 };
 static std::atomic<u32> aicaWaits { 0 };
 static std::atomic<u64> aicaCpuNs { 0 };
 static u64 lastAicaCpuNs;
+// TEMPORARY diagnostics: GL renderer counters (render thread)
+static u32 glStatAcc[GlStatCount];
+static float glStatAvg[GlStatCount];
 // TEMPORARY diagnostics: published values
 static float fps;
 static float finishAvg, processAvg, renderAvg, osdAvg, texUpdateAvg, texUploadAvg, texUpdatesPerFrame;
@@ -133,7 +136,7 @@ static void writeDiagLog()
 		{
 			diagStart = Clock::now();
 			fprintf(diagLog, "glFinish before swap: %s\n", diagFinishEnabled() ? "ON" : "OFF");
-			fprintf(diagLog, "%7s %6s %6s %8s %8s %6s %7s %6s %7s %8s %8s %7s %7s %8s %8s %6s %5s %7s %7s %6s %6s %5s %5s %5s %5s %5s %5s %6s %6s %6s %6s %6s %6s\n",
+			fprintf(diagLog, "%7s %6s %6s %8s %8s %6s %7s %6s %7s %8s %8s %7s %7s %8s %8s %6s %5s %7s %7s %6s %6s %5s %5s %5s %5s %5s %5s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s\n",
 					"time_s", "fps", "speed%", "frm_avg", "frm_max",
 					"emu%", "emu_ms", "rend%", "rend_ms",
 					"pres_avg", "pres_max", "sync_ms", "finish",
@@ -143,13 +146,14 @@ static void writeDiagLog()
 					"ta_f", "skip", "rend_f",
 					"comp", "flush", "chkf",
 					"cpuMHz", "gpuMHz", "dmcMHz",
-					"aica%", "aicaw%", "aicw/s");
+					"aica%", "aicaw%", "aicw/s",
+					"draws", "polys", "pskip", "prog", "texb", "texp", "texpf", "unif", "state");
 		}
 	}
 	if (diagLog == nullptr)
 		return;
 	const double t = std::chrono::duration<double>(Clock::now() - diagStart).count();
-	fprintf(diagLog, "%7.1f %6.1f %6.1f %8.2f %8.2f %6.1f %7.2f %6.1f %7.2f %8.2f %8.2f %7.2f %7.2f %8.2f %8.2f %6.2f %5.1f %7.2f %7.2f %6.1f %6.1f %5u %5u %5u %5u %5u %5u %6u %6u %6u %6.1f %6.1f %6u\n",
+	fprintf(diagLog, "%7.1f %6.1f %6.1f %8.2f %8.2f %6.1f %7.2f %6.1f %7.2f %8.2f %8.2f %7.2f %7.2f %8.2f %8.2f %6.2f %5.1f %7.2f %7.2f %6.1f %6.1f %5u %5u %5u %5u %5u %5u %6u %6u %6u %6.1f %6.1f %6u %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f\n",
 			t, fps, speed, avgFrameTime, maxFrameTime,
 			emuCpuUsage, emuCpuTime, rendCpuUsage, rendCpuTime,
 			presentAvg, presentMax, syncWaitAvg, finishAvg,
@@ -159,7 +163,9 @@ static void writeDiagLog()
 			taFramesSec, taSkippedSec, renderedSec,
 			compiledSec, flushesSec, checkFailsSec,
 			cpuMHz, gpuMHz, dmcMHz,
-			aicaCpuPct, aicaWaitPct, aicaWaitsSec);
+			aicaCpuPct, aicaWaitPct, aicaWaitsSec,
+			glStatAvg[GlDraw], glStatAvg[GlPoly], glStatAvg[GlPolySkip], glStatAvg[GlProgram], glStatAvg[GlTexBind],
+			glStatAvg[GlTexParam], glStatAvg[GlTexParamF], glStatAvg[GlUniform], glStatAvg[GlState]);
 	fflush(diagLog);
 }
 
@@ -186,6 +192,8 @@ static void resetBaseline(Clock::time_point now)
 
 	finishAcc = processAcc = renderAcc = osdAcc = texUpdateAcc = texUploadAcc = 0.0;
 	texUpdateCount = renderedFrames = 0;
+	for (u32& acc : glStatAcc)
+		acc = 0;
 }
 
 void onFrame()
@@ -250,6 +258,10 @@ void onFrame()
 	taFramesSec = (u32)(taFrames.exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
 	taSkippedSec = (u32)(taSkipped.exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
 	renderedSec = (u32)(renderedFrames / intervalSec + 0.5);
+	const float renderedFramesf = (float)std::max(renderedFrames, 1u);
+	for (int i = 0; i < GlStatCount; i++)
+		glStatAvg[i] = (float)glStatAcc[i] / renderedFramesf;
+
 	compiledSec = (u32)(blocksCompiled.exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
 	flushesSec = (u32)(cacheFlushes.exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
 	checkFailsSec = (u32)(blockCheckFails.exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
@@ -312,9 +324,12 @@ void addAicaWait(double ms)
 }
 void setAicaCpuNs(u64 ns) { aicaCpuNs.store(ns, std::memory_order_relaxed); }
 
+// TEMPORARY diagnostics: GL renderer
+void glStat(GlStat stat) { glStatAcc[stat]++; }
+
 std::string getDiagText()
 {
-	char text[640];
+	char text[800];
 	snprintf(text, sizeof(text),
 			"\nFinish: %.2fms%s"
 			"\nProcess: %.2fms  Render: %.2fms  OSD: %.2fms"
@@ -323,7 +338,9 @@ std::string getDiagText()
 			"\nFrames/s: TA %u  skip %u  rend %u"
 			"\nDynarec/s: comp %u  flush %u  chkfail %u"
 			"\nMHz: CPU %u  GPU %u  DMC %u"
-			"\nAICA: thread %.1f%%  wait %.1f%%  %u/s",
+			"\nAICA: thread %.1f%%  wait %.1f%%  %u/s"
+			"\nGL/frame: draw %.0f  poly %.0f  skip %.0f"
+			"\nGL/frame: prog %.0f  tex %.0f  texp %.0f  texpf %.0f  unif %.0f  state %.0f",
 			finishAvg, diagFinishEnabled() ? "" : " (off)",
 			processAvg, renderAvg, osdAvg,
 			texUpdatesPerFrame, texUpdateAvg, texUploadAvg,
@@ -331,7 +348,10 @@ std::string getDiagText()
 			taFramesSec, taSkippedSec, renderedSec,
 			compiledSec, flushesSec, checkFailsSec,
 			cpuMHz, gpuMHz, dmcMHz,
-			aicaCpuPct, aicaWaitPct, aicaWaitsSec);
+			aicaCpuPct, aicaWaitPct, aicaWaitsSec,
+			glStatAvg[GlDraw], glStatAvg[GlPoly], glStatAvg[GlPolySkip],
+			glStatAvg[GlProgram], glStatAvg[GlTexBind], glStatAvg[GlTexParam], glStatAvg[GlTexParamF],
+			glStatAvg[GlUniform], glStatAvg[GlState]);
 	return text;
 }
 
