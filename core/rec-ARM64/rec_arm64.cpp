@@ -45,6 +45,7 @@ using namespace vixl::aarch64;
 #include "oslib/virtmem.h"
 #include "emulator.h"
 #include "blockmap.h"
+#include "idleskip.h"
 
 struct DynaRBI : RuntimeBlockInfo
 {
@@ -279,6 +280,17 @@ public:
 
 		Sub(w1, w1, block->guest_cycles);
 		Str(w1, sh4_context_mem_operand(&sh4ctx.cycle_counter));
+
+		// DavCast: wait loop skip
+		if (!mmu_enabled())
+		{
+			if (idleskip::IdleLoop *loop = idleskip::match(block))
+			{
+				Mov(x0, reinterpret_cast<uintptr_t>(loop));
+				Mov(x1, x28);
+				GenCallRuntime(idleskip::check);
+			}
+		}
 
 		for (size_t i = 0; i < block->oplist.size(); i++)
 		{

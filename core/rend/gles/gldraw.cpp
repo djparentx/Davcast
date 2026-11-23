@@ -167,7 +167,6 @@ void SetGPState(const PolyParam* gp,u32 cflip=0)
 	
 	glcache.UseProgram(CurrentShader->program);
 	if (CurrentShader->trilinear_alpha != -1)
-		glUniform1f(CurrentShader->trilinear_alpha, trilinear_alpha);
 	{
 		glUniform1f(CurrentShader->trilinear_alpha, trilinear_alpha);
 		perf::glStat(perf::GlUniform);

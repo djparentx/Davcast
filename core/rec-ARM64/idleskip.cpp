@@ -1,0 +1,220 @@
+/*
+	This file is part of DavCast, based on Flycast.
+
+    DavCast is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 2 of the License, or
+    (at your option) any later version.
+
+    DavCast is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with DavCast.  If not, see <https://www.gnu.org/licenses/>.
+*/
+#ifndef LIBRETRO
+#include "idleskip.h"
+#include "hw/sh4/dyna/blockmanager.h"
+#include "hw/sh4/dyna/shil.h"
+#include "hw/sh4/sh4_if.h"
+#include "hw/mem/addrspace.h"
+#include "ui/perf_counters.h"
+#include <cstdlib>
+#include <unordered_map>
+
+namespace idleskip
+{
+// A loop pass costing more than this is not a wait loop
+constexpr int MaxPassCycles = 400;
+
+static std::unordered_map<u32, IdleLoop> loops;
+
+static bool enabled()
+{
+	static const bool value = [] {
+		const char *env = getenv("DAVCAST_IDLESKIP");
+		return env == nullptr || env[0] != '0';
+	}();
+	return value;
+}
+
+static bool isGpr(const shil_param& p) {
+	return p.is_r32i() && p._reg >= reg_r0 && p._reg <= reg_r15;
+}
+
+static bool same(const shil_param& a, const shil_param& b) {
+	return a.is_r32i() && b.is_r32i() && a._reg == b._reg && a.version[0] == b.version[0];
+}
+
+// sh4 main RAM, any mirror or privileged area
+static bool isRam(u32 addr) {
+	return (addr & 0x1C000000) == 0x0C000000;
+}
+
+// readm dst <- base [+ imm]: returns the offset, or -1
+static int loadOffset(const shil_opcode& op, const shil_param& base)
+{
+	if (op.op != shop_readm || op.size != 4 || !same(op.rs1, base) || !op.rd.is_r32i())
+		return -1;
+	if (op.rs3.is_null())
+		return 0;
+	if (op.rs3.is_imm() && op.rs3._imm <= 60 && (op.rs3._imm & 3) == 0)
+		return (int)op.rs3._imm;
+	return -1;
+}
+
+// The block that continues the loop:
+//     mov.l @(off,Rb),Rp    (or mov.l @Rb,Rp)
+//     mov.l @Rp,Rv
+//     tst Rv,Rv
+//     bt/bf
+static bool isCounterTest(u32 addr, u32 baseReg, u32 counterOff)
+{
+	if (addr == 0xFFFFFFFF || !isRam(addr))
+		return false;
+	const u16 op0 = addrspace::read16(addr);
+	const u16 op1 = addrspace::read16(addr + 2);
+	const u16 op2 = addrspace::read16(addr + 4);
+	const u16 op3 = addrspace::read16(addr + 6);
+	u32 rp;
+	if (counterOff == 0 && (op0 & 0xF00F) == 0x6002 && ((op0 >> 4) & 0xF) == baseReg)
+		rp = (op0 >> 8) & 0xF;
+	else if ((op0 & 0xF000) == 0x5000 && ((op0 >> 4) & 0xF) == baseReg && (op0 & 0xF) * 4 == counterOff)
+		rp = (op0 >> 8) & 0xF;
+	else
+		return false;
+	if ((op1 & 0xF00F) != 0x6002 || ((op1 >> 4) & 0xF) != rp)
+		return false;
+	const u32 rv = (op1 >> 8) & 0xF;
+	if ((op2 & 0xF00F) != 0x2008 || ((op2 >> 4) & 0xF) != rv || ((op2 >> 8) & 0xF) != rv)
+		return false;
+	return (op3 & 0xF900) == 0x8900;	// bt, bf, bt/s, bf/s
+}
+
+IdleLoop *match(const RuntimeBlockInfo *block)
+{
+	if (!enabled() || (block->BlockType >> 3) != BET_CLS_COND || block->oplist.size() != 7 || !isRam(block->vaddr))
+		return nullptr;
+	const std::vector<shil_opcode>& ops = block->oplist;
+	// readm P1 <- Rb [+ oc]
+	const shil_param& base = ops[0].rs1;
+	if (!isGpr(base) || base.version[0] != 0)
+		return nullptr;
+	const int counterOff = loadOffset(ops[0], base);
+	if (counterOff < 0)
+		return nullptr;
+	const shil_param& p1 = ops[0].rd;
+	// readm V <- P1
+	if (loadOffset(ops[1], p1) != 0)
+		return nullptr;
+	const shil_param& v = ops[1].rd;
+	// add V2 <- V, -1
+	if (ops[2].op != shop_add || !same(ops[2].rs1, v) || !ops[2].rs2.is_imm() || ops[2].rs2._imm != 0xFFFFFFFF || !ops[2].rd.is_r32i())
+		return nullptr;
+	const shil_param& v2 = ops[2].rd;
+	// writem P1, V2
+	if (ops[3].op != shop_writem || ops[3].size != 4 || !same(ops[3].rs1, p1) || !same(ops[3].rs2, v2) || !ops[3].rs3.is_null())
+		return nullptr;
+	// readm P2 <- Rb [+ os]
+	const int statusOff = loadOffset(ops[4], base);
+	if (statusOff < 0 || statusOff == counterOff)
+		return nullptr;
+	const shil_param& p2 = ops[4].rd;
+	// readm S <- P2
+	if (loadOffset(ops[5], p2) != 0)
+		return nullptr;
+	const shil_param& s = ops[5].rd;
+	// seteq T <- S, Rx
+	const shil_opcode& cmp = ops[6];
+	if (cmp.op != shop_seteq || !cmp.rd.is_r32i() || cmp.rd._reg != reg_sr_T)
+		return nullptr;
+	const shil_param& rx = same(cmp.rs1, s) ? cmp.rs2 : same(cmp.rs2, s) ? cmp.rs1 : shil_param();
+	if (!isGpr(rx) || rx.version[0] != 0)
+		return nullptr;
+	// the other path must test the counter
+	const u32 baseReg = base._reg - reg_r0;
+	if (!isCounterTest(block->NextBlock, baseReg, counterOff) && !isCounterTest(block->BranchBlock, baseReg, counterOff))
+		return nullptr;
+
+	// registers written before being read: their value at the loop head doesn't matter
+	u32 readMask = 0, deadMask = 0;
+	for (const shil_opcode& op : ops)
+	{
+		for (const shil_param *p : { &op.rs1, &op.rs2, &op.rs3 })
+			if (isGpr(*p) && !(deadMask & (1 << (p->_reg - reg_r0))))
+				readMask |= 1 << (p->_reg - reg_r0);
+		for (const shil_param *p : { &op.rd, &op.rd2 })
+			if (isGpr(*p) && !(readMask & (1 << (p->_reg - reg_r0))))
+				deadMask |= 1 << (p->_reg - reg_r0);
+	}
+
+	IdleLoop& loop = loops[block->vaddr];
+	loop = IdleLoop();
+	loop.vaddr = block->vaddr;
+	loop.baseReg = baseReg;
+	loop.counterOff = counterOff;
+	loop.statusOff = statusOff;
+	loop.deadMask = deadMask;
+	loop.valid = false;
+	return &loop;
+}
+
+void check(IdleLoop *loop, Sh4Context *ctx)
+{
+	const u32 base = ctx->r[loop->baseReg];
+	const u32 counterPtr = addrspace::read32(base + loop->counterOff);
+	const u32 statusPtr = addrspace::read32(base + loop->statusOff);
+	if (!isRam(counterPtr) || !isRam(statusPtr))
+	{
+		loop->valid = false;
+		return;
+	}
+	u32 counter = addrspace::read32(counterPtr);
+	const u32 status = addrspace::read32(statusPtr);
+	int cycles = ctx->cycle_counter;
+
+	// Same loop, one pass later, in the same timeslice, nothing changed but the counter?
+	bool samePass = loop->valid
+			&& counterPtr == loop->counterPtr && statusPtr == loop->statusPtr
+			&& status == loop->status && counter == loop->counter - 1
+			&& ctx->sh4_sched_next == loop->schedNext
+			&& cycles < loop->cycles && ctx->pr == loop->pr;
+	for (int i = 0; samePass && i < 16; i++)
+		if (!(loop->deadMask & (1 << i)) && ctx->r[i] != loop->regs[i])
+			samePass = false;
+
+	if (samePass)
+	{
+		const int passCycles = loop->cycles - cycles;
+		if (passCycles > 0 && passCycles <= MaxPassCycles && cycles > 0 && counter > 1)
+		{
+			// passes that fit in the timeslice, leaving at least one for the counter to reach 0 normally
+			u32 n = (u32)(cycles / passCycles);
+			if (n > counter - 1)
+				n = counter - 1;
+			if (n > 0)
+			{
+				counter -= n;
+				addrspace::write32(counterPtr, counter);
+				cycles -= (int)(n * passCycles);
+				ctx->cycle_counter = cycles;
+				perf::addIdleSkip(n * passCycles);
+			}
+		}
+	}
+	loop->valid = true;
+	loop->cycles = cycles;
+	loop->schedNext = ctx->sh4_sched_next;
+	loop->counterPtr = counterPtr;
+	loop->statusPtr = statusPtr;
+	loop->counter = counter;
+	loop->status = status;
+	for (int i = 0; i < 16; i++)
+		loop->regs[i] = ctx->r[i];
+	loop->pr = ctx->pr;
+}
+
+}
+#endif

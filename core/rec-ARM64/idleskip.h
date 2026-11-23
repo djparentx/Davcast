@@ -1,0 +1,62 @@
+/*
+	This file is part of DavCast, based on Flycast.
+
+    DavCast is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 2 of the License, or
+    (at your option) any later version.
+
+    DavCast is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with DavCast.  If not, see <https://www.gnu.org/licenses/>.
+*/
+#pragma once
+#include "types.h"
+
+struct RuntimeBlockInfo;
+struct Sh4Context;
+
+// Wait loop skipping.
+// Detects the head of the Katana SDK style "wait with timeout" loop:
+//     *counter -= 1;  if (*status == reg) exit;  if (*counter == 0) exit;  call something; loop
+// Once a whole pass of the loop has been measured in the current timeslice, and the next pass
+// starts from the same register and memory state, the remaining passes that fit in the
+// timeslice are skipped: the counter is decremented and the cycles consumed as if they had run.
+// DAVCAST_IDLESKIP=0 disables it.
+namespace idleskip
+{
+
+struct IdleLoop
+{
+	u32 vaddr;
+	u32 baseReg;		// sh4 register holding the pointer to the loop variables
+	u32 counterOff;		// offset of the pointer to the counter
+	u32 statusOff;		// offset of the pointer to the status
+	u32 deadMask;		// registers written before being read by the loop head
+	// state of the previous pass
+	bool valid;
+	int cycles;
+	int schedNext;		// changes at each timeslice end and when an event is scheduled
+	u32 counterPtr;
+	u32 statusPtr;
+	u32 counter;
+	u32 status;
+	u32 regs[16];
+	u32 pr;
+};
+
+#ifndef LIBRETRO
+// Called by the dynarec before compiling a block. Returns the descriptor to pass to check() if the block is a wait loop head.
+IdleLoop *match(const RuntimeBlockInfo *block);
+// Called by the generated code at the start of a matched block, after the block cycles have been subtracted
+void check(IdleLoop *loop, Sh4Context *ctx);
+#else
+inline IdleLoop *match(const RuntimeBlockInfo *) { return nullptr; }
+inline void check(IdleLoop *, Sh4Context *) {}
+#endif
+
+}

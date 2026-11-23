@@ -78,6 +78,8 @@ void onTaFrame(bool skipped);
 void onBlockCompiled();
 void onCacheFlush();
 void onBlockCheckFail();
+// emulation thread: sh4 cycles skipped by the wait loop skip
+void addIdleSkip(u32 cycles);
 void addAicaWait(double ms);
 void setAicaCpuNs(u64 ns);
 // render thread, GL renderer: count one GL event
@@ -100,6 +102,7 @@ inline void onTaFrame(bool) {}
 inline void onBlockCompiled() {}
 inline void onCacheFlush() {}
 inline void onBlockCheckFail() {}
+inline void addIdleSkip(u32) {}
 inline void glStat(GlStat) {}
 #endif
 }
