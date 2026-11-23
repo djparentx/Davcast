@@ -899,7 +899,6 @@ void Emulator::stepRange(u32 from, u32 to)
 void Emulator::loadstate(Deserializer& deser)
 {
 	aica::thread::sync();
-{
 	if (!custom_texture.preloaded())
 	{
 		custom_texture.terminate();

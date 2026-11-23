@@ -520,8 +520,6 @@ void serialize(Serializer& ser)
 {
 	thread::sync();
 	ser << arm::aica_interr;
-{
-	ser << arm::aica_interr;
 	ser << arm::aica_reg_L;
 	ser << arm::e68k_out;
 	ser << arm::e68k_reg_L;
@@ -557,8 +555,6 @@ void serialize(Serializer& ser)
 void deserialize(Deserializer& deser)
 {
 	thread::sync();
-	deser >> arm::aica_interr;
-{
 	deser >> arm::aica_interr;
 	deser >> arm::aica_reg_L;
 	deser >> arm::e68k_out;

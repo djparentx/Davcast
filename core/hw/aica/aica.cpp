@@ -272,8 +272,6 @@ void init()
 {
 	thread::sync();
 	initMem();
-{
-	initMem();
 	initRtc();
 
 	sgc::init();
@@ -285,8 +283,6 @@ void init()
 void reset(bool hard)
 {
 	thread::sync();
-	if (hard)
-{
 	if (hard)
 	{
 		initMem();
@@ -303,8 +299,6 @@ void reset(bool hard)
 void term()
 {
 	thread::stop();
-	arm::term();
-{
 	arm::term();
 	sgc::term();
 	termMem();
