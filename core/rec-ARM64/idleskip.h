@@ -41,6 +41,7 @@ struct IdleLoop
 	bool valid;
 	int cycles;
 	int schedNext;		// changes at each timeslice end and when an event is scheduled
+	int passCycles;		// length of one loop pass, 0 if not measured yet
 	u32 counterPtr;
 	u32 statusPtr;
 	u32 counter;

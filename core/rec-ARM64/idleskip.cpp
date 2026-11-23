@@ -20,6 +20,8 @@
 #include "hw/sh4/dyna/shil.h"
 #include "hw/sh4/sh4_if.h"
 #include "hw/mem/addrspace.h"
+#include "hw/sh4/sh4_mem.h"
+#include <cstring>
 #include "ui/perf_counters.h"
 #include <cstdlib>
 #include <unordered_map>
@@ -51,6 +53,14 @@ static bool same(const shil_param& a, const shil_param& b) {
 // sh4 main RAM, any mirror or privileged area
 static bool isRam(u32 addr) {
 	return (addr & 0x1C000000) == 0x0C000000;
+}
+
+// direct main RAM read, addr must pass isRam()
+static u32 ramRead32(u32 addr)
+{
+	u32 v;
+	memcpy(&v, &mem_b[addr & RAM_MASK], sizeof(v));
+	return v;
 }
 
 // readm dst <- base [+ imm]: returns the offset, or -1
@@ -164,44 +174,57 @@ IdleLoop *match(const RuntimeBlockInfo *block)
 void check(IdleLoop *loop, Sh4Context *ctx)
 {
 	const u32 base = ctx->r[loop->baseReg];
-	const u32 counterPtr = addrspace::read32(base + loop->counterOff);
-	const u32 statusPtr = addrspace::read32(base + loop->statusOff);
+	const u32 counterAddr = base + loop->counterOff;
+	const u32 statusAddr = base + loop->statusOff;
+	if (!isRam(counterAddr) || !isRam(statusAddr))
+	{
+		loop->valid = false;
+		return;
+	}
+	const u32 counterPtr = ramRead32(counterAddr);
+	const u32 statusPtr = ramRead32(statusAddr);
 	if (!isRam(counterPtr) || !isRam(statusPtr))
 	{
 		loop->valid = false;
 		return;
 	}
-	u32 counter = addrspace::read32(counterPtr);
-	const u32 status = addrspace::read32(statusPtr);
+	u32 counter = ramRead32(counterPtr);
+	const u32 status = ramRead32(statusPtr);
 	int cycles = ctx->cycle_counter;
 
-	// Same loop, one pass later, in the same timeslice, nothing changed but the counter?
+	// Same loop, one pass later, nothing changed but the counter?
 	bool samePass = loop->valid
 			&& counterPtr == loop->counterPtr && statusPtr == loop->statusPtr
 			&& status == loop->status && counter == loop->counter - 1
-			&& ctx->sh4_sched_next == loop->schedNext
-			&& cycles < loop->cycles && ctx->pr == loop->pr;
+			&& ctx->pr == loop->pr;
 	for (int i = 0; samePass && i < 16; i++)
 		if (!(loop->deadMask & (1 << i)) && ctx->r[i] != loop->regs[i])
 			samePass = false;
 
-	if (samePass)
+	if (!samePass)
+		loop->passCycles = 0;
+	else if (ctx->sh4_sched_next == loop->schedNext && cycles < loop->cycles)
 	{
-		const int passCycles = loop->cycles - cycles;
-		if (passCycles > 0 && passCycles <= MaxPassCycles && cycles > 0 && counter > 1)
+		// whole pass inside one timeslice: measure it
+		const int measured = loop->cycles - cycles;
+		loop->passCycles = measured <= MaxPassCycles ? measured : 0;
+	}
+	// else: a timeslice ended during the pass. Keep the length measured earlier.
+
+	const int passCycles = loop->passCycles;
+	if (passCycles > 0 && cycles > 0 && counter > 1)
+	{
+		// passes that fit in the timeslice, leaving at least one for the counter to reach 0 normally
+		u32 n = (u32)(cycles / passCycles);
+		if (n > counter - 1)
+			n = counter - 1;
+		if (n > 0)
 		{
-			// passes that fit in the timeslice, leaving at least one for the counter to reach 0 normally
-			u32 n = (u32)(cycles / passCycles);
-			if (n > counter - 1)
-				n = counter - 1;
-			if (n > 0)
-			{
-				counter -= n;
-				addrspace::write32(counterPtr, counter);
-				cycles -= (int)(n * passCycles);
-				ctx->cycle_counter = cycles;
-				perf::addIdleSkip(n * passCycles);
-			}
+			counter -= n;
+			addrspace::write32(counterPtr, counter);
+			cycles -= (int)(n * passCycles);
+			ctx->cycle_counter = cycles;
+			perf::addIdleSkip(n * passCycles);
 		}
 	}
 	loop->valid = true;
