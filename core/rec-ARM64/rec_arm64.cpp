@@ -44,6 +44,7 @@ using namespace vixl::aarch64;
 #include "hw/mem/addrspace.h"
 #include "oslib/virtmem.h"
 #include "emulator.h"
+#include "blockmap.h"
 
 struct DynaRBI : RuntimeBlockInfo
 {
@@ -2315,6 +2316,7 @@ public:
 
 		delete compiler;
 		compiler = nullptr;
+		blockmap::onBlock(block, CC_RW2RX((void *)block->code));
 	}
 
 	void canonStart(const shil_opcode *op) override
@@ -2341,12 +2343,14 @@ public:
 			return;
 		jitWriteProtect(*codeBuffer, false);
 		compiler = new Arm64Assembler(*sh4ctx, *codeBuffer);
+		const void *mainloopStart = CC_RW2RX(codeBuffer->get());
 
 		compiler->GenMainloop();
 
 		delete compiler;
 		compiler = nullptr;
 		jitWriteProtect(*codeBuffer, true);
+		blockmap::onMainloop(mainloopStart, CC_RW2RX(codeBuffer->get()));
 	}
 
 	RuntimeBlockInfo* allocateBlock() override
