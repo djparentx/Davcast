@@ -909,38 +909,62 @@ public:
 				}
 				break;
 
-			/* fall back to the canonical implementations for better precision
+			// Double precision NEON, bit-identical to the canonical innerProduct() implementations
 			case shop_fipr:
 				Add(x9, x28, op.rs1.reg_offset());
 				Ld1(v0.V4S(), MemOperand(x9));
+				Fcvtl(v1.V2D(), v0.V2S());
+				Fcvtl2(v2.V2D(), v0.V4S());
 				if (op.rs1._reg != op.rs2._reg)
 				{
 					Add(x9, x28, op.rs2.reg_offset());
-					Ld1(v1.V4S(), MemOperand(x9));
-					Fmul(v0.V4S(), v0.V4S(), v1.V4S());
+					Ld1(v5.V4S(), MemOperand(x9));
+					Fcvtl(v3.V2D(), v5.V2S());
+					Fcvtl2(v4.V2D(), v5.V4S());
+					Fmul(v1.V2D(), v1.V2D(), v3.V2D());
+					Fmul(v2.V2D(), v2.V2D(), v4.V2D());
 				}
 				else
-					Fmul(v0.V4S(), v0.V4S(), v0.V4S());
-				Faddp(v1.V4S(), v0.V4S(), v0.V4S());
-				Faddp(regalloc.MapVRegister(op.rd), v1.V2S());
+				{
+					Fmul(v1.V2D(), v1.V2D(), v1.V2D());
+					Fmul(v2.V2D(), v2.V2D(), v2.V2D());
+				}
+				Faddp(d0, v1.V2D());
+				Fadd(d0, d0, d2);
+				Mov(d3, v2.V2D(), 1);
+				Fadd(d0, d0, d3);
+				Fcvt(s0, d0);
+				host_reg_to_shil_param(op.rd, s0);
 				break;
 
 			case shop_ftrv:
 				Add(x9, x28, op.rs1.reg_offset());
 				Ld1(v0.V4S(), MemOperand(x9));
+				Fcvtl(v16.V2D(), v0.V2S());
+				Fcvtl2(v17.V2D(), v0.V4S());
 				Add(x9, x28, op.rs2.reg_offset());
-				Ld1(v1.V4S(), MemOperand(x9, 16, PostIndex));
-				Ld1(v2.V4S(), MemOperand(x9, 16, PostIndex));
-				Ld1(v3.V4S(), MemOperand(x9, 16, PostIndex));
-				Ld1(v4.V4S(), MemOperand(x9, 16, PostIndex));
-				Fmul(v5.V4S(), v1.V4S(), s0, 0);
-				Fmla(v5.V4S(), v2.V4S(), s0, 1);
-				Fmla(v5.V4S(), v3.V4S(), s0, 2);
-				Fmla(v5.V4S(), v4.V4S(), s0, 3);
+				Ld1(v0.V4S(), v1.V4S(), v2.V4S(), v3.V4S(), MemOperand(x9));
+				Fcvtl(v4.V2D(), v0.V2S());
+				Fcvtl2(v5.V2D(), v0.V4S());
+				Fmul(v18.V2D(), v4.V2D(), d16, 0);
+				Fmul(v19.V2D(), v5.V2D(), d16, 0);
+				Fcvtl(v4.V2D(), v1.V2S());
+				Fcvtl2(v5.V2D(), v1.V4S());
+				Fmla(v18.V2D(), v4.V2D(), d16, 1);
+				Fmla(v19.V2D(), v5.V2D(), d16, 1);
+				Fcvtl(v4.V2D(), v2.V2S());
+				Fcvtl2(v5.V2D(), v2.V4S());
+				Fmla(v18.V2D(), v4.V2D(), d17, 0);
+				Fmla(v19.V2D(), v5.V2D(), d17, 0);
+				Fcvtl(v4.V2D(), v3.V2S());
+				Fcvtl2(v5.V2D(), v3.V4S());
+				Fmla(v18.V2D(), v4.V2D(), d17, 1);
+				Fmla(v19.V2D(), v5.V2D(), d17, 1);
+				Fcvtn(v0.V2S(), v18.V2D());
+				Fcvtn2(v0.V4S(), v19.V2D());
 				Add(x9, x28, op.rd.reg_offset());
-				St1(v5.V4S(), MemOperand(x9));
+				St1(v0.V4S(), MemOperand(x9));
 				break;
-			*/
 
 			case shop_frswap:
 				Add(x9, x28, op.rs1.reg_offset());
