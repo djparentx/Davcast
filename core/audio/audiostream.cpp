@@ -2,6 +2,7 @@
 #include "cfg/option.h"
 #include "emulator.h"
 #include "ui/perf_counters.h"
+#include "hw/aica/aica_thread.h"
 
 static void registerForEvents();
 
@@ -111,6 +112,8 @@ void InitAudio()
 
 void TermAudio()
 {
+	// Threaded sound: the AICA thread may be writing samples
+	aica::thread::sync();
 	if (currentBackend == nullptr)
 		return;
 

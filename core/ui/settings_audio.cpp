@@ -25,6 +25,8 @@ void gui_settings_audio()
 	OptionCheckbox(T("Enable DSP"), config::DSPEnabled,
 			T("Enable the Dreamcast Digital Sound Processor. Only recommended on fast platforms"));
     OptionCheckbox(T("Enable VMU Sounds"), config::VmuSound, T("Play VMU beeps when enabled."));
+	OptionCheckbox(T("Threaded Sound"), config::ThreadedSound,
+			T("Run the sound chip on its own CPU core. Faster, but may cause sound glitches in some games"));
 
 	if (OptionSlider(T("Volume Level"), config::AudioVolume, 0, 100, T("Adjust the emulator's audio level"), "%d%%"))
 	{

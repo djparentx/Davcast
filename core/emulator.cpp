@@ -21,6 +21,7 @@
 #include "stdclass.h"
 #include "cfg/option.h"
 #include "hw/aica/aica_if.h"
+#include "hw/aica/aica_thread.h"
 #include "imgread/common.h"
 #include "hw/naomi/naomi_cart.h"
 #include "reios/reios.h"
@@ -896,6 +897,8 @@ void Emulator::stepRange(u32 from, u32 to)
 }
 
 void Emulator::loadstate(Deserializer& deser)
+{
+	aica::thread::sync();
 {
 	if (!custom_texture.preloaded())
 	{

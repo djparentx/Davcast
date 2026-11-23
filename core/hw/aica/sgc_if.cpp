@@ -23,6 +23,7 @@
 #include "aica_if.h"
 #include "aica_mem.h"
 #include "dsp.h"
+#include "aica_thread.h"
 #include "audio/audiostream.h"
 #include "hw/gdrom/gdrom_if.h"
 #include "cfg/option.h"
@@ -1564,7 +1565,11 @@ void AICA_Sample()
 	if (cdda_index >= CDDA_SIZE)
 	{
 		cdda_index = 0;
-		libCore_CDDA_Sector(cdda_sector);
+#ifndef LIBRETRO
+		// Threaded sound: the SH4 thread reads the sector ahead of time
+		if (!aica::thread::takeCdda(cdda_sector))
+#endif
+			libCore_CDDA_Sector(cdda_sector);
 	}
 	s32 EXTS0L = cdda_sector[cdda_index];
 	s32 EXTS0R = cdda_sector[cdda_index+1];

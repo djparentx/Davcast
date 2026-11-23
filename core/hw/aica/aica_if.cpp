@@ -20,6 +20,7 @@
 #include "dsp.h"
 #include "sgc_if.h"
 #include "aica.h"
+#include "aica_thread.h"
 
 #include <ctime>
 
@@ -111,6 +112,7 @@ template void writeRtcReg<>(u32 addr, u32 data);
 template<typename T>
 T readAicaReg(u32 addr)
 {
+	thread::sync();
 	addr &= 0x7FFF;
 	if (sizeof(T) == 1)
 	{
@@ -145,6 +147,7 @@ static void ArmSetRST()
 template<typename T>
 void writeAicaReg(u32 addr, T data)
 {
+	thread::sync();
 	addr &= 0x7FFF;
 
 	if (sizeof(T) == 1)
@@ -325,6 +328,7 @@ void Write_DmaStart(u32 addr, u32 data)
 	if (dirReg == 1)
 		std::swap(src, dst);
 	DEBUG_LOG(AICA, "%s: DMA Write to %X from %X %d bytes", LogTag, dst, src, len);
+	thread::sync();
 
 	WriteMemBlock_nommu_dma(dst, src, len);
 
@@ -395,6 +399,7 @@ static void Write_SB_ADST(u32 addr, u32 data)
 			else
 				DEBUG_LOG(AICA, "AICA-DMA : SB_ADDIR==0:DMA Write to 0x%X from 0x%X %x bytes", dst, src, SB_ADLEN);
 
+			thread::sync();
 			WriteMemBlock_nommu_dma(dst, src, len);
 
 			// indicate that dma is in progress
@@ -513,6 +518,9 @@ void sbTerm()
 
 void serialize(Serializer& ser)
 {
+	thread::sync();
+	ser << arm::aica_interr;
+{
 	ser << arm::aica_interr;
 	ser << arm::aica_reg_L;
 	ser << arm::e68k_out;
@@ -547,6 +555,9 @@ void serialize(Serializer& ser)
 }
 
 void deserialize(Deserializer& deser)
+{
+	thread::sync();
+	deser >> arm::aica_interr;
 {
 	deser >> arm::aica_interr;
 	deser >> arm::aica_reg_L;

@@ -49,6 +49,7 @@ Option<bool> AutoLatency("");
 
 OptionString AudioBackend("", "auto");
 Option<bool> VmuSound(CORE_OPTION_NAME "_vmu_sound", false);
+Option<bool> ThreadedSound("", false);
 
 // Rendering
 

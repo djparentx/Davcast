@@ -62,6 +62,7 @@ Option<bool> AutoLatency("aica.AutoLatency",
 OptionString AudioBackend("backend", "auto", "audio");
 AudioVolumeOption AudioVolume;
 Option<bool> VmuSound("VmuSound", false, "audio");
+Option<bool> ThreadedSound("aica.ThreadedSound", true);
 
 // Rendering
 

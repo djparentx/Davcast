@@ -71,12 +71,18 @@ static std::atomic<u32> taSkipped { 0 };
 static std::atomic<u32> blocksCompiled { 0 };
 static std::atomic<u32> cacheFlushes { 0 };
 static std::atomic<u32> blockCheckFails { 0 };
+static std::atomic<u64> aicaWaitNs { 0 };
+static std::atomic<u32> aicaWaits { 0 };
+static std::atomic<u64> aicaCpuNs { 0 };
+static u64 lastAicaCpuNs;
 // TEMPORARY diagnostics: published values
 static float fps;
 static float finishAvg, processAvg, renderAvg, osdAvg, texUpdateAvg, texUploadAvg, texUpdatesPerFrame;
 static float emuRenderWaitPct, emuAudioWaitPct;
 static u32 taFramesSec, taSkippedSec, renderedSec, compiledSec, flushesSec, checkFailsSec;
 static u32 cpuMHz, gpuMHz, dmcMHz;
+static float aicaCpuPct, aicaWaitPct;
+static u32 aicaWaitsSec;
 static FILE *diagLog;
 static bool diagLogTried;
 static Clock::time_point diagStart;
@@ -127,7 +133,7 @@ static void writeDiagLog()
 		{
 			diagStart = Clock::now();
 			fprintf(diagLog, "glFinish before swap: %s\n", diagFinishEnabled() ? "ON" : "OFF");
-			fprintf(diagLog, "%7s %6s %6s %8s %8s %6s %7s %6s %7s %8s %8s %7s %7s %8s %8s %6s %5s %7s %7s %6s %6s %5s %5s %5s %5s %5s %5s %6s %6s %6s\n",
+			fprintf(diagLog, "%7s %6s %6s %8s %8s %6s %7s %6s %7s %8s %8s %7s %7s %8s %8s %6s %5s %7s %7s %6s %6s %5s %5s %5s %5s %5s %5s %6s %6s %6s %6s %6s %6s\n",
 					"time_s", "fps", "speed%", "frm_avg", "frm_max",
 					"emu%", "emu_ms", "rend%", "rend_ms",
 					"pres_avg", "pres_max", "sync_ms", "finish",
@@ -136,13 +142,14 @@ static void writeDiagLog()
 					"rwait%", "await%",
 					"ta_f", "skip", "rend_f",
 					"comp", "flush", "chkf",
-					"cpuMHz", "gpuMHz", "dmcMHz");
+					"cpuMHz", "gpuMHz", "dmcMHz",
+					"aica%", "aicaw%", "aicw/s");
 		}
 	}
 	if (diagLog == nullptr)
 		return;
 	const double t = std::chrono::duration<double>(Clock::now() - diagStart).count();
-	fprintf(diagLog, "%7.1f %6.1f %6.1f %8.2f %8.2f %6.1f %7.2f %6.1f %7.2f %8.2f %8.2f %7.2f %7.2f %8.2f %8.2f %6.2f %5.1f %7.2f %7.2f %6.1f %6.1f %5u %5u %5u %5u %5u %5u %6u %6u %6u\n",
+	fprintf(diagLog, "%7.1f %6.1f %6.1f %8.2f %8.2f %6.1f %7.2f %6.1f %7.2f %8.2f %8.2f %7.2f %7.2f %8.2f %8.2f %6.2f %5.1f %7.2f %7.2f %6.1f %6.1f %5u %5u %5u %5u %5u %5u %6u %6u %6u %6.1f %6.1f %6u\n",
 			t, fps, speed, avgFrameTime, maxFrameTime,
 			emuCpuUsage, emuCpuTime, rendCpuUsage, rendCpuTime,
 			presentAvg, presentMax, syncWaitAvg, finishAvg,
@@ -151,7 +158,8 @@ static void writeDiagLog()
 			emuRenderWaitPct, emuAudioWaitPct,
 			taFramesSec, taSkippedSec, renderedSec,
 			compiledSec, flushesSec, checkFailsSec,
-			cpuMHz, gpuMHz, dmcMHz);
+			cpuMHz, gpuMHz, dmcMHz,
+			aicaCpuPct, aicaWaitPct, aicaWaitsSec);
 	fflush(diagLog);
 }
 
@@ -245,6 +253,11 @@ void onFrame()
 	compiledSec = (u32)(blocksCompiled.exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
 	flushesSec = (u32)(cacheFlushes.exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
 	checkFailsSec = (u32)(blockCheckFails.exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
+	aicaWaitPct = (float)((double)aicaWaitNs.exchange(0, std::memory_order_relaxed) / 1000000.0 / intervalMs * 100.0);
+	aicaWaitsSec = (u32)(aicaWaits.exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
+	const u64 aicaNs = aicaCpuNs.load(std::memory_order_relaxed);
+	aicaCpuPct = aicaNs >= lastAicaCpuNs ? (float)((double)(aicaNs - lastAicaCpuNs) / 1000000.0 / intervalMs * 100.0) : 0.f;
+	lastAicaCpuNs = aicaNs;
 	cpuMHz = readFreqMHz(CPU_FREQ_PATH, 1000);
 	gpuMHz = readFreqMHz(GPU_FREQ_PATH, 1000000);
 	dmcMHz = readFreqMHz(DMC_FREQ_PATH, 1000000);
@@ -291,9 +304,17 @@ void onBlockCompiled() { blocksCompiled.fetch_add(1, std::memory_order_relaxed);
 void onCacheFlush() { cacheFlushes.fetch_add(1, std::memory_order_relaxed); }
 void onBlockCheckFail() { blockCheckFails.fetch_add(1, std::memory_order_relaxed); }
 
+// TEMPORARY diagnostics: threaded sound
+void addAicaWait(double ms)
+{
+	aicaWaitNs.fetch_add(msToNs(ms), std::memory_order_relaxed);
+	aicaWaits.fetch_add(1, std::memory_order_relaxed);
+}
+void setAicaCpuNs(u64 ns) { aicaCpuNs.store(ns, std::memory_order_relaxed); }
+
 std::string getDiagText()
 {
-	char text[512];
+	char text[640];
 	snprintf(text, sizeof(text),
 			"\nFinish: %.2fms%s"
 			"\nProcess: %.2fms  Render: %.2fms  OSD: %.2fms"
@@ -301,14 +322,16 @@ std::string getDiagText()
 			"\nEmu waits: render %.1f%%  audio %.1f%%"
 			"\nFrames/s: TA %u  skip %u  rend %u"
 			"\nDynarec/s: comp %u  flush %u  chkfail %u"
-			"\nMHz: CPU %u  GPU %u  DMC %u",
+			"\nMHz: CPU %u  GPU %u  DMC %u"
+			"\nAICA: thread %.1f%%  wait %.1f%%  %u/s",
 			finishAvg, diagFinishEnabled() ? "" : " (off)",
 			processAvg, renderAvg, osdAvg,
 			texUpdatesPerFrame, texUpdateAvg, texUploadAvg,
 			emuRenderWaitPct, emuAudioWaitPct,
 			taFramesSec, taSkippedSec, renderedSec,
 			compiledSec, flushesSec, checkFailsSec,
-			cpuMHz, gpuMHz, dmcMHz);
+			cpuMHz, gpuMHz, dmcMHz,
+			aicaCpuPct, aicaWaitPct, aicaWaitsSec);
 	return text;
 }
 

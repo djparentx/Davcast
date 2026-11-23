@@ -7,6 +7,8 @@
 #include "hw/sh4/sh4_sched.h"
 #include "hw/arm7/arm7.h"
 #include "hw/arm7/arm_mem.h"
+#include "aica_thread.h"
+#include "cfg/option.h"
 
 namespace aica
 {
@@ -65,6 +67,12 @@ static void update_arm_interrupts()
 static bool UpdateSh4Ints()
 {
 	u32 p_ints = MCIEB->full & MCIPD->full;
+	if (thread::onAicaThread())
+	{
+		// SPU interrupt state lives on the SH4 side: applied at the next sync
+		thread::requestSh4IntUpdate();
+		return p_ints != 0;
+	}
 	if (p_ints)
 	{
 		if ((SB_ISTEXT & SH4_IRQ_BIT) == 0)
@@ -80,12 +88,27 @@ static bool UpdateSh4Ints()
 	}
 }
 
+void applyDeferredSh4Ints()
+{
+	UpdateSh4Ints();
+}
+
 AicaTimer timers[3];
 int aica_schid = -1;
 constexpr int AICA_TICK = 4535;		// 44.1 KHz
 
 static int AicaUpdate(int tag, int cycles, int jitter, void *arg)
 {
+#ifndef LIBRETRO
+	thread::sync();
+	if (config::ThreadedSound)
+	{
+		thread::prefetchCdda();
+		const u32 samples = thread::batchSize();
+		thread::kick(samples);
+		return AICA_TICK * samples;
+	}
+#endif
 	arm::run(1);
 
 	return AICA_TICK;
@@ -247,6 +270,9 @@ void midiSend(u8 data)
 
 void init()
 {
+	thread::sync();
+	initMem();
+{
 	initMem();
 	initRtc();
 
@@ -257,6 +283,9 @@ void init()
 }
 
 void reset(bool hard)
+{
+	thread::sync();
+	if (hard)
 {
 	if (hard)
 	{
@@ -272,6 +301,9 @@ void reset(bool hard)
 }
 
 void term()
+{
+	thread::stop();
+	arm::term();
 {
 	arm::term();
 	sgc::term();

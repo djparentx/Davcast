@@ -17,6 +17,7 @@
 #pragma once
 #include <chrono>
 #include <string>
+#include "types.h"
 
 // Performance counters for the on-screen diagnostics overlay.
 // Modeled on DavStation's System::UpdatePerformanceCounters().
@@ -63,6 +64,8 @@ void onTaFrame(bool skipped);
 void onBlockCompiled();
 void onCacheFlush();
 void onBlockCheckFail();
+void addAicaWait(double ms);
+void setAicaCpuNs(u64 ns);
 std::string getDiagText();
 #else
 inline void onVblank() {}
