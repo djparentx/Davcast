@@ -12,6 +12,7 @@
 #include "profiler/fc_profiler.h"
 #include "network/ggpo.h"
 #include "ui/perf_counters.h"
+#include "framedump.h"
 
 #include <mutex>
 #include <deque>
@@ -219,6 +220,7 @@ private:
 				const perf::Clock::time_point processStart = perf::Clock::now();
 				renderer->Process(taContext);
 				perf::addProcessTime(perf::elapsedMs(processStart));
+				framedump::onFrame(taContext->rend);
 			} catch (...) {
 				renderEnd.Set();
 				rend_allow_rollback();
