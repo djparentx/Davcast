@@ -37,6 +37,8 @@ struct IdleLoop
 	u32 counterOff;		// offset of the pointer to the counter
 	u32 statusOff;		// offset of the pointer to the status
 	u32 deadMask;		// registers written before being read by the loop head
+	u8 liveRegs[16];	// the other registers: they must not change between passes
+	u32 liveCount;
 	// state of the previous pass
 	bool valid;
 	int cycles;

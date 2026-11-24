@@ -21,6 +21,7 @@
 #include "hw/sh4/sh4_if.h"
 #include "hw/mem/addrspace.h"
 #include "hw/sh4/sh4_mem.h"
+#include "hw/sh4/sh4_sched.h"
 #include <cstring>
 #include "ui/perf_counters.h"
 #include <cstdlib>
@@ -167,6 +168,10 @@ IdleLoop *match(const RuntimeBlockInfo *block)
 	loop.counterOff = counterOff;
 	loop.statusOff = statusOff;
 	loop.deadMask = deadMask;
+	loop.liveCount = 0;
+	for (u32 i = 0; i < 16; i++)
+		if (!(deadMask & (1 << i)))
+			loop.liveRegs[loop.liveCount++] = i;
 	loop.valid = false;
 	return &loop;
 }
@@ -176,7 +181,7 @@ void check(IdleLoop *loop, Sh4Context *ctx)
 	const u32 base = ctx->r[loop->baseReg];
 	const u32 counterAddr = base + loop->counterOff;
 	const u32 statusAddr = base + loop->statusOff;
-	if (!isRam(counterAddr) || !isRam(statusAddr))
+	if (!isRam(counterAddr) || !isRam(statusAddr) || !ctx->CpuRunning)
 	{
 		loop->valid = false;
 		return;
@@ -197,8 +202,8 @@ void check(IdleLoop *loop, Sh4Context *ctx)
 			&& counterPtr == loop->counterPtr && statusPtr == loop->statusPtr
 			&& status == loop->status && counter == loop->counter - 1
 			&& ctx->pr == loop->pr;
-	for (int i = 0; samePass && i < 16; i++)
-		if (!(loop->deadMask & (1 << i)) && ctx->r[i] != loop->regs[i])
+	for (u32 i = 0; samePass && i < loop->liveCount; i++)
+		if (ctx->r[loop->liveRegs[i]] != loop->regs[loop->liveRegs[i]])
 			samePass = false;
 
 	if (!samePass)
@@ -212,19 +217,30 @@ void check(IdleLoop *loop, Sh4Context *ctx)
 	// else: a timeslice ended during the pass. Keep the length measured earlier.
 
 	const int passCycles = loop->passCycles;
-	if (passCycles > 0 && cycles > 0 && counter > 1)
+	if (passCycles > 0 && counter > 1)
 	{
-		// passes that fit in the timeslice, leaving at least one for the counter to reach 0 normally
-		u32 n = (u32)(cycles / passCycles);
-		if (n > counter - 1)
-			n = counter - 1;
-		if (n > 0)
+		// Timeslice ends that can be skipped too: those before the next scheduler event,
+		// when no interrupt is pending. They only do sh4_sched_next -= SH4_TIMESLICE (see UpdateSystem_INTC).
+		const int slices = ctx->interrupt_pend == 0 && ctx->sh4_sched_next > 0 ? ctx->sh4_sched_next / SH4_TIMESLICE : 0;
+		const s64 available = (s64)cycles + (s64)slices * SH4_TIMESLICE;
+		if (available > 0)
 		{
-			counter -= n;
-			addrspace::write32(counterPtr, counter);
-			cycles -= (int)(n * passCycles);
-			ctx->cycle_counter = cycles;
-			perf::addIdleSkip(n * passCycles);
+			// passes that fit, leaving at least one for the counter to reach 0 normally
+			u64 n = (u64)available / (u64)passCycles;
+			if (n > counter - 1)
+				n = counter - 1;
+			if (n > 0)
+			{
+				const s64 skipped = (s64)n * passCycles;
+				// timeslice ends crossed, and the cycles left in the timeslice we land in
+				const s64 crossed = skipped <= cycles ? 0 : (skipped - cycles + SH4_TIMESLICE - 1) / SH4_TIMESLICE;
+				counter -= (u32)n;
+				addrspace::write32(counterPtr, counter);
+				cycles = (int)(cycles + crossed * SH4_TIMESLICE - skipped);
+				ctx->cycle_counter = cycles;
+				ctx->sh4_sched_next -= (int)(crossed * SH4_TIMESLICE);
+				perf::addIdleSkip((u32)skipped);
+			}
 		}
 	}
 	loop->valid = true;
@@ -234,8 +250,8 @@ void check(IdleLoop *loop, Sh4Context *ctx)
 	loop->statusPtr = statusPtr;
 	loop->counter = counter;
 	loop->status = status;
-	for (int i = 0; i < 16; i++)
-		loop->regs[i] = ctx->r[i];
+	for (u32 i = 0; i < loop->liveCount; i++)
+		loop->regs[loop->liveRegs[i]] = ctx->r[loop->liveRegs[i]];
 	loop->pr = ctx->pr;
 }
 
