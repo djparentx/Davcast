@@ -78,6 +78,36 @@ static DynaCode *writeStoreQueue32;
 static DynaCode *writeStoreQueue64;
 static DynaCode *readMemorySlowStub[4];	// DavCast: 1, 2, 4, 8 bytes
 static DynaCode *writeMemorySlowStub[4];
+// DavCast: slow path stubs for the direct memory accesses (see GenReadMemoryDirect, rewrite())
+// index: size (1, 2, 4, 8 bytes), sh4 address register, value register
+constexpr int DirectRegCount = 9;		// w0 or w1, w19-w26
+constexpr int DirectValueCount = 17;	// DirectRegCount, then s8-s15
+static DynaCode *readDirectStub[4][DirectRegCount];
+static DynaCode *writeDirectStub[4][DirectRegCount][DirectValueCount];
+
+// w0/w1 -> 0, w19-w26 -> 1-8, else -1
+static int directRegIndex(u32 code, u32 base)
+{
+	if (code == base)
+		return 0;
+	if (code >= 19 && code <= 26)
+		return code - 18;
+	return -1;
+}
+
+static int sizeIndex(u32 size) {
+	return size == 1 ? 0 : size == 2 ? 1 : size == 4 ? 2 : 3;
+}
+
+// DAVCAST_FAST_FTRV=0: double precision ftrv/fipr, bit-identical to the interpreter
+static bool fastFtrv()
+{
+	static const bool value = [] {
+		const char *env = getenv("DAVCAST_FAST_FTRV");
+		return env == nullptr || env[0] != '0';
+	}();
+	return value;
+}
 
 static void jitWriteProtect(Sh4CodeBuffer &codeBuffer, bool enable)
 {
@@ -925,7 +955,27 @@ public:
 				break;
 
 			// Double precision NEON, bit-identical to the canonical innerProduct() implementations
+			// DavCast: single precision unless DAVCAST_FAST_FTRV=0
 			case shop_fipr:
+				if (fastFtrv())
+				{
+					Add(x9, x28, op.rs1.reg_offset());
+					Ld1(v0.V4S(), MemOperand(x9));
+					if (op.rs1._reg != op.rs2._reg)
+					{
+						Add(x9, x28, op.rs2.reg_offset());
+						Ld1(v1.V4S(), MemOperand(x9));
+						Fmul(v0.V4S(), v0.V4S(), v1.V4S());
+					}
+					else
+					{
+						Fmul(v0.V4S(), v0.V4S(), v0.V4S());
+					}
+					Faddp(v0.V4S(), v0.V4S(), v0.V4S());
+					Faddp(s0, v0.V2S());
+					host_reg_to_shil_param(op.rd, s0);
+					break;
+				}
 				Add(x9, x28, op.rs1.reg_offset());
 				Ld1(v0.V4S(), MemOperand(x9));
 				Fcvtl(v1.V2D(), v0.V2S());
@@ -953,6 +1003,20 @@ public:
 				break;
 
 			case shop_ftrv:
+				if (fastFtrv())
+				{
+					Add(x9, x28, op.rs1.reg_offset());
+					Ld1(v16.V4S(), MemOperand(x9));
+					Add(x9, x28, op.rs2.reg_offset());
+					Ld1(v0.V4S(), v1.V4S(), v2.V4S(), v3.V4S(), MemOperand(x9));
+					Fmul(v18.V4S(), v0.V4S(), v16.S(), 0);
+					Fmla(v18.V4S(), v1.V4S(), v16.S(), 1);
+					Fmla(v18.V4S(), v2.V4S(), v16.S(), 2);
+					Fmla(v18.V4S(), v3.V4S(), v16.S(), 3);
+					Add(x9, x28, op.rd.reg_offset());
+					St1(v18.V4S(), MemOperand(x9));
+					break;
+				}
 				Add(x9, x28, op.rs1.reg_offset());
 				Ld1(v0.V4S(), MemOperand(x9));
 				Fcvtl(v16.V2D(), v0.V2S());
@@ -1682,6 +1746,48 @@ public:
 		Bind(&writeMemorySlowLabel[3]);
 		GenBranchRuntime(addrspace::write64);
 
+		// DavCast: slow path stubs for the direct memory accesses.
+		// Called with bl from the block. Move the address to w0 and the value to w1/x1,
+		// then tail branch so the handler returns directly to the block.
+		static const Register directRegs[DirectRegCount] = { w0, w19, w20, w21, w22, w23, w24, w25, w26 };
+		static const Register valueRegs[DirectRegCount] = { w1, w19, w20, w21, w22, w23, w24, w25, w26 };
+		static const VRegister valueFRegs[DirectValueCount - DirectRegCount] = { vixl::aarch64::s8, vixl::aarch64::s9, vixl::aarch64::s10, vixl::aarch64::s11, vixl::aarch64::s12, vixl::aarch64::s13, vixl::aarch64::s14, vixl::aarch64::s15 };
+		memset(readDirectStub, 0, sizeof(readDirectStub));
+		memset(writeDirectStub, 0, sizeof(writeDirectStub));
+		for (int a = 0; a < DirectRegCount; a++)
+		{
+			for (int size = 0; size < 4; size++)
+			{
+				readDirectStub[size][a] = GetCursorAddress<DynaCode *>();
+				if (a != 0)
+					Mov(w0, directRegs[a]);
+				B(&readMemorySlowLabel[size]);
+			}
+			for (int size = 0; size < 4; size++)
+			{
+				for (int v = 0; v < DirectValueCount; v++)
+				{
+					if (size == 3 && v != 0)
+						continue;	// 64-bit values are always in x1
+					if (size != 2 && v >= DirectRegCount)
+						continue;	// float values are always 32-bit
+					writeDirectStub[size][a][v] = GetCursorAddress<DynaCode *>();
+					if (a != 0)
+						Mov(w0, directRegs[a]);
+					if (v >= DirectRegCount)
+						Fmov(w1, valueFRegs[v - DirectRegCount]);
+					else if (v != 0)
+						Mov(w1, valueRegs[v]);
+					if (size == 2)
+						B(&writeStoreQueue32Label);
+					else if (size == 3)
+						B(&writeStoreQueue64Label);
+					else
+						B(&writeMemorySlowLabel[size]);
+				}
+			}
+		}
+
 		FinalizeCode();
 		codeBuffer.advance(GetBuffer()->GetSizeInBytes());
 
@@ -1712,6 +1818,20 @@ public:
 			GenCall(writeStoreQueue32);
 		else
 			GenCall(writeStoreQueue64);
+	}
+
+	// DavCast: only used by rewrite(): replaces the ubfx and the faulting ldr/str of a direct access
+	void GenDirectStubCall(DynaCode *stub, bool read, bool fp, u32 size, u32 rt)
+	{
+		GenCall(stub);
+		if (!read || rt == 0)
+			Nop();
+		else if (fp)
+			Fmov(SRegister(rt), w0);
+		else if (size == 8)
+			Mov(XRegister(rt), x0);
+		else
+			Mov(WRegister(rt), w0);
 	}
 
 	// Only used by rewrite(): replaces the faulting ldr/str with a single call to the slow path stub
@@ -1826,6 +1946,11 @@ private:
 		if (GenReadMemoryImmediate(op))
 			return;
 
+		if (optimise && !mmu_enabled() && addrspace::virtmemEnabled())
+		{
+			GenReadMemoryDirect(op);
+			return;
+		}
 		GenMemAddr(op, &w0);
 		genMmuLookup(op, 0);
 
@@ -2002,11 +2127,105 @@ private:
 		return true;
 	}
 
+	// DavCast: direct memory read without mmu, from and to the allocated registers.
+	//     ubfx x1, xAddr, #0, #29
+	//     ldr  wDst/sDst, [x27, x1]
+	// On fault, rewrite() replaces these 2 instructions with:
+	//     bl   readDirectStub[size][addr]	(moves the address to w0 and calls the read handler)
+	//     mov  wDst, w0 / fmov sDst, w0 / nop
+	// Both instructions must stay together: no pool can be emitted between them.
+	void GenReadMemoryDirect(const shil_opcode& op)
+	{
+		const Register& raddr = GenMemAddr(op);
+		const MemOperand mem(x27, x1);
+		const bool allocg = op.size < 8 && regalloc.IsAllocg(op.rd);
+		const bool allocf = op.size == 4 && !allocg && regalloc.IsAllocf(op.rd);
+		{
+			vixl::ExactAssemblyScope scope(this, 2 * kInstructionSize);
+			ubfx(x1, raddr.X(), 0, 29);
+			switch (op.size)
+			{
+			case 1:
+				ldrsb(allocg ? regalloc.MapRegister(op.rd) : w0, mem);
+				break;
+			case 2:
+				ldrsh(allocg ? regalloc.MapRegister(op.rd) : w0, mem);
+				break;
+			case 4:
+				if (allocg)
+					ldr(regalloc.MapRegister(op.rd), mem);
+				else if (allocf)
+					ldr(regalloc.MapVRegister(op.rd), mem);
+				else
+					ldr(w0, mem);
+				break;
+			case 8:
+				ldr(x0, mem);
+				break;
+			default:
+				die("1..8 bytes");
+				break;
+			}
+		}
+		if (op.size == 8)
+			host_reg_to_shil_param(op.rd, x0);
+		else if (!allocg && !allocf)
+			host_reg_to_shil_param(op.rd, w0);
+	}
+
+	// DavCast: direct memory write without mmu, from the allocated registers.
+	//     ubfx x7, xAddr, #0, #29
+	//     str  wVal/sVal, [x27, x7]
+	// On fault, rewrite() replaces these 2 instructions with:
+	//     bl   writeDirectStub[size][addr][value]	(moves the address to w0, the value to w1 and calls the write handler)
+	//     nop
+	void GenWriteMemoryDirect(const shil_opcode& op)
+	{
+		const Register& raddr = GenMemAddr(op);
+		const MemOperand mem(x27, x7);
+		const bool allocg = op.size < 8 && regalloc.IsAllocg(op.rs2);
+		const bool allocf = op.size == 4 && !allocg && regalloc.IsAllocf(op.rs2);
+		if (op.size == 8)
+			shil_param_to_host_reg(op.rs2, x1);
+		else if (!allocg && !allocf)
+			shil_param_to_host_reg(op.rs2, w1);
+		vixl::ExactAssemblyScope scope(this, 2 * kInstructionSize);
+		ubfx(x7, raddr.X(), 0, 29);
+		switch (op.size)
+		{
+		case 1:
+			strb(allocg ? regalloc.MapRegister(op.rs2) : w1, mem);
+			break;
+		case 2:
+			strh(allocg ? regalloc.MapRegister(op.rs2) : w1, mem);
+			break;
+		case 4:
+			if (allocg)
+				str(regalloc.MapRegister(op.rs2), mem);
+			else if (allocf)
+				str(regalloc.MapVRegister(op.rs2), mem);
+			else
+				str(w1, mem);
+			break;
+		case 8:
+			str(x1, mem);
+			break;
+		default:
+			die("1..8 bytes");
+			break;
+		}
+	}
+
 	void GenWriteMemory(const shil_opcode& op, size_t opid, bool optimise)
 	{
 		if (GenWriteMemoryImmediate(op))
 			return;
 
+		if (optimise && !mmu_enabled() && addrspace::virtmemEnabled())
+		{
+			GenWriteMemoryDirect(op);
+			return;
+		}
 		GenMemAddr(op, &w0);
 		genMmuLookup(op, 1);
 
@@ -2425,6 +2644,8 @@ public:
 				0x78206800,		// Strh
 				0xB8206800,		// Str w
 				0xF8206800,		// Str x
+				0xBC606800,		// Ldr s (DavCast)
+				0xBC206800,		// Str s (DavCast)
 		};
 		static const bool read_ops[] = {
 				true,
@@ -2434,6 +2655,8 @@ public:
 				false,
 				false,
 				false,
+				false,
+				true,
 				false,
 		};
 		static const u32 op_sizes[] = {
@@ -2445,6 +2668,8 @@ public:
 				2,
 				4,
 				8,
+				4,
+				4,
 		};
 
 		if (codeBuffer == nullptr)
@@ -2458,6 +2683,7 @@ public:
 		jitWriteProtect(*codeBuffer, false);
 		u32 armv8_op = *code_ptr;
 		bool is_read = false;
+		bool is_fp = false;
 		u32 size = 0;
 		bool found = false;
 		u32 masked = armv8_op & STR_LDR_MASK;
@@ -2467,11 +2693,44 @@ public:
 			{
 				size = op_sizes[i];
 				is_read = read_ops[i];
+				is_fp = i >= 8;
 				found = true;
 				break;
 			}
 		}
 		verify(found);
+
+		// DavCast: direct access (GenReadMemoryDirect, GenWriteMemoryDirect): ubfx xIndex, xAddr, #0, #29 just before
+		const u32 rt = armv8_op & 0x1F;
+		const u32 rm = (armv8_op >> 16) & 0x1F;
+		const u32 prev_op = (u8 *)code_ptr > (u8 *)codeBuffer->getBase() ? code_ptr[-1] : 0;
+		if ((prev_op & 0xFFFFFC00) == 0xD3407000 && (prev_op & 0x1F) == rm)
+		{
+			const int addrIdx = directRegIndex((prev_op >> 5) & 0x1F, 0);
+			verify(addrIdx >= 0);
+			DynaCode *stub;
+			if (is_read)
+			{
+				stub = readDirectStub[sizeIndex(size)][addrIdx];
+			}
+			else
+			{
+				const int valueIdx = is_fp ? (rt >= 8 && rt <= 15 ? DirectRegCount + rt - 8 : -1)
+						: size == 8 ? (rt == 1 ? 0 : -1) : directRegIndex(rt, 1);
+				verify(valueIdx >= 0);
+				stub = writeDirectStub[sizeIndex(size)][addrIdx][valueIdx];
+			}
+			verify(stub != nullptr);
+			u32 *code_rewrite = code_ptr - 1;
+			Arm64Assembler *assembler = new Arm64Assembler(*sh4ctx, *codeBuffer, code_rewrite);
+			assembler->GenDirectStubCall(stub, is_read, is_fp, size, rt);
+			assembler->Finalize(true);
+			delete assembler;
+			context.pc = (uintptr_t)CC_RW2RX(code_rewrite);
+			jitWriteProtect(*codeBuffer, true);
+
+			return true;
+		}
 
 		// DavCast: only the faulting ldr/str is replaced, by a call to an out-of-line slow path stub.
 		// w0 still holds the sh4 address (and w1/x1 the value to write), the preceding ubfx/add only wrote x1/x7.
