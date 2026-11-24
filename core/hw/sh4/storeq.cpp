@@ -67,11 +67,6 @@ static void DYNACALL sqWrite_nommu_area_3_nonvmem(u32 dest, Sh4Context *ctx)
 	memcpy((SQBuffer *)&pmem[dest & (RAM_MASK - 0x1F)], &ctx->sq_buffer[(dest >> 5) & 1], sizeof(SQBuffer));
 }
 
-static void DYNACALL sqWriteTA(u32 dest, Sh4Context *ctx)
-{
-	TAWriteSQ(dest, ctx->sq_buffer);
-}
-
 void setSqwHandler()
 {
 	Sh4Context& ctx = p_sh4rcb->cntx;
