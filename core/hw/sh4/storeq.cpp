@@ -18,6 +18,7 @@
 #include "sh4_mem.h"
 #include "modules/mmu.h"
 #include "hw/pvr/pvr_mem.h"
+#include "hw/pvr/ta.h"
 
 static u32 CCN_QACR_TR[2];
 
@@ -94,7 +95,7 @@ void setSqwHandler()
 			break;
 
 		case 4:
-			ctx.doSqWrite = &sqWriteTA;
+			ctx.doSqWrite = &ta_sqWrite;
 			break;
 
 		default:

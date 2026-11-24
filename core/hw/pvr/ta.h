@@ -12,6 +12,7 @@ void ta_vtx_ListInit(bool continuation);
 void ta_vtx_SoftReset();
 
 void DYNACALL ta_vtx_data32(const SQBuffer *data);
+void DYNACALL ta_sqWrite(u32 dest, Sh4Context *ctx);
 void ta_vtx_data(const SQBuffer *data, u32 size);
 
 void ta_parse(TA_context *ctx, bool primRestart);

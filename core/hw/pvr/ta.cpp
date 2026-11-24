@@ -205,7 +205,8 @@ static const HollyInterruptID ListEndInterrupt[5]=
 };
 
 
-static void DYNACALL ta_handle_cmd(u32 trans)
+// DavCast: not inlined, so the common path of ta_thd_data32_i needs no stack frame
+[[gnu::noinline]] static void DYNACALL ta_handle_cmd(u32 trans)
 {
 	Ta_Dma* dat=(Ta_Dma*)(ta_tad.thd_data-32);
 
@@ -569,6 +570,16 @@ static void DYNACALL ta_thd_data32_i(const simd256_t *data)
 void DYNACALL ta_vtx_data32(const SQBuffer *data)
 {
 	ta_thd_data32_i((const simd256_t *)data);
+
+// DavCast: store queue handler for area 4 (see setSqwHandler).
+// Same result as sqWriteTA -> TAWriteSQ -> ta_vtx_data32, without the two calls in between.
+void DYNACALL ta_sqWrite(u32 dest, Sh4Context *ctx)
+{
+	if (likely((dest & 0x01FFFFE0) < 0x800000))	// TA poly
+		ta_thd_data32_i((const simd256_t *)&ctx->sq_buffer[(dest >> 5) & 1]);
+	else
+		TAWriteSQ(dest, ctx->sq_buffer);	// YUV converter, VRAM
+}
 }
 
 void ta_vtx_data(const SQBuffer *data, u32 size)
