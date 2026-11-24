@@ -95,6 +95,13 @@ static int directRegIndex(u32 code, u32 base)
 	return -1;
 }
 
+// DavCast: SH4 cycle counter kept in w18 inside generated code (not with the mmu).
+// ctx.cycle_counter is only up to date around calls to C code. DAVCAST_CC_REG=0: always in memory
+static bool ccInReg;
+// lr of a stub calling C code is kept just below the context (Sh4RCB padding)
+constexpr int StubLrOffset = -8;
+static_assert(offsetof(Sh4RCB, cntx) - offsetof(Sh4RCB, _pad) >= 8, "no room below Sh4Context");
+
 static int sizeIndex(u32 size) {
 	return size == 1 ? 0 : size == 2 ? 1 : size == 4 ? 2 : 3;
 }
@@ -299,17 +306,29 @@ public:
 		regalloc.DoAlloc(block);
 
 		// scheduler
-		Ldr(w1, sh4_context_mem_operand(&sh4ctx.cycle_counter));
-		Cmp(w1, 0);
-		Label cycles_remaining;
-		B(&cycles_remaining, pl);
-		Mov(w0, block->vaddr);
-		GenCall(arm64_intc_sched);
-		Mov(w1, w0);
-		Bind(&cycles_remaining);
+		if (ccInReg)
+		{
+			Label cycles_remaining;
+			Tbz(w18, 31, &cycles_remaining);
+			Mov(w0, block->vaddr);
+			GenCall(arm64_intc_sched);
+			Bind(&cycles_remaining);
+			Sub(w18, w18, block->guest_cycles);
+		}
+		else
+		{
+			Ldr(w1, sh4_context_mem_operand(&sh4ctx.cycle_counter));
+			Cmp(w1, 0);
+			Label cycles_remaining;
+			B(&cycles_remaining, pl);
+			Mov(w0, block->vaddr);
+			GenCall(arm64_intc_sched);
+			Mov(w1, w0);
+			Bind(&cycles_remaining);
 
-		Sub(w1, w1, block->guest_cycles);
-		Str(w1, sh4_context_mem_operand(&sh4ctx.cycle_counter));
+			Sub(w1, w1, block->guest_cycles);
+			Str(w1, sh4_context_mem_operand(&sh4ctx.cycle_counter));
+		}
 
 		// DavCast: wait loop skip
 		if (!mmu_enabled())
@@ -845,7 +864,9 @@ public:
 					else
 					{
 						Ldr(x9, sh4_context_mem_operand(&sh4ctx.doSqWrite));
+						ccSave();
 						Blr(x9);
+						ccLoad();
 					}
 					Bind(&not_sqw);
 				}
@@ -1224,7 +1245,7 @@ public:
 			die("1..8 bytes");
 			break;
 		}
-		EnsureCodeSize(start_instruction, read_memory_rewrite_size);
+		EnsureCodeSize(start_instruction, read_memory_rewrite_size + (ccInReg ? 2 : 0));	// DavCast: + w18 store and load
 	}
 
 	void GenWriteMemorySlow(u32 size)
@@ -1255,7 +1276,7 @@ public:
 			die("1..8 bytes");
 			break;
 		}
-		EnsureCodeSize(start_instruction, write_memory_rewrite_size);
+		EnsureCodeSize(start_instruction, write_memory_rewrite_size + (ccInReg ? 2 : 0));	// DavCast: + w18 store and load
 	}
 
 	void Mov_2ops(const Register& rd, uint64_t imm)
@@ -1480,6 +1501,8 @@ public:
 		Label no_update;
 		Label intc_sched;
 		Label end_mainloop;
+		const char *ccEnv = getenv("DAVCAST_CC_REG");
+		ccInReg = !mmu_enabled() && (ccEnv == nullptr || ccEnv[0] != '0');
 
 		// int arm64_intc_sched(u32 pc, int cycle_counter)
 		arm64_intc_sched = GetCursorAddress<DynaCode *>();
@@ -1567,6 +1590,8 @@ public:
 		}
 		Label do_interrupts;
 
+		ccLoad();
+
 		// w29 is next_pc
 		Ldr(w29, MemOperand(x28, offsetof(Sh4Context, pc)));
 
@@ -1596,6 +1621,7 @@ public:
 		Br(x0);
 
 		Bind(&end_mainloop);
+		ccSave();
 		if (mmu_enabled())
 			// Pop context
 			Add(sp, sp, 16);
@@ -1615,19 +1641,28 @@ public:
 		//
 		// int arm64_intc_sched(u32 pc, u32 cycle_counter)
 		//
-		Bind(&intc_sched);	// w0 is pc, w1 is cycle_counter
+		Bind(&intc_sched);	// w0 is pc, w1 is cycle_counter (DavCast: in w18 if ccInReg, updated on return)
 
 		Str(w0, sh4_context_mem_operand(&sh4ctx.pc));
 		// Add timeslice to cycle counter
-		Add(w1, w1, SH4_TIMESLICE);
-		Str(w1, sh4_context_mem_operand(&sh4ctx.cycle_counter));
+		if (ccInReg)
+		{
+			Add(w18, w18, SH4_TIMESLICE);
+			Str(w18, sh4_context_mem_operand(&sh4ctx.cycle_counter));
+		}
+		else
+		{
+			Add(w1, w1, SH4_TIMESLICE);
+			Str(w1, sh4_context_mem_operand(&sh4ctx.cycle_counter));
+		}
 		Ldr(w0, sh4_context_mem_operand(&sh4ctx.CpuRunning));
 		Cbz(w0, &end_mainloop);
 		Mov(x29, lr);				// Save link register in case we return
-		GenCallRuntime(UpdateSystem_INTC);
+		GenCallRuntime(UpdateSystem_INTC);	// reloads w18 if ccInReg
 		Cbnz(w0, &do_interrupts);
 		Mov(lr, x29);
-		Ldr(w0, sh4_context_mem_operand(&sh4ctx.cycle_counter));
+		if (!ccInReg)
+			Ldr(w0, sh4_context_mem_operand(&sh4ctx.cycle_counter));
 		Ret();
 
 		Bind(&do_interrupts);
@@ -1708,7 +1743,7 @@ public:
 		Bind(&writeStoreQueue32Label);
 		Lsr(x7, x0, 26);
 		Cmp(x7, 0x38);
-		GenBranchRuntime(addrspace::write32, Condition::ne);
+		GenStubTailCall(addrspace::write32, Condition::ne);
 		And(x0, x0, 0x3f);
 		Str(w1, MemOperand(x28, x0));
 		Ret();
@@ -1717,7 +1752,7 @@ public:
 		Bind(&writeStoreQueue64Label);
 		Lsr(x7, x0, 26);
 		Cmp(x7, 0x38);
-		GenBranchRuntime(addrspace::write64, Condition::ne);
+		GenStubTailCall(addrspace::write64, Condition::ne);
 		And(x0, x0, 0x3f);
 		Str(x1, MemOperand(x28, x0));
 		Ret();
@@ -1728,23 +1763,23 @@ public:
 		Label readMemorySlowLabel[4];
 		Label writeMemorySlowLabel[4];
 		Bind(&readMemorySlowLabel[0]);
-		GenBranchRuntime(addrspace::read8SX32);
+		GenStubTailCall(addrspace::read8SX32);
 		Bind(&readMemorySlowLabel[1]);
-		GenBranchRuntime(addrspace::read16SX32);
+		GenStubTailCall(addrspace::read16SX32);
 		Bind(&readMemorySlowLabel[2]);
-		GenBranchRuntime(addrspace::read32);
+		GenStubTailCall(addrspace::read32);
 		Bind(&readMemorySlowLabel[3]);
-		GenBranchRuntime(addrspace::read64);
+		GenStubTailCall(addrspace::read64);
 		Bind(&writeMemorySlowLabel[0]);
 		Uxtb(w1, w1);
-		GenBranchRuntime(addrspace::write8);
+		GenStubTailCall(addrspace::write8);
 		Bind(&writeMemorySlowLabel[1]);
 		Uxth(w1, w1);
-		GenBranchRuntime(addrspace::write16);
+		GenStubTailCall(addrspace::write16);
 		Bind(&writeMemorySlowLabel[2]);
-		GenBranchRuntime(addrspace::write32);
+		GenStubTailCall(addrspace::write32);
 		Bind(&writeMemorySlowLabel[3]);
-		GenBranchRuntime(addrspace::write64);
+		GenStubTailCall(addrspace::write64);
 
 		// DavCast: slow path stubs for the direct memory accesses.
 		// Called with bl from the block. Move the address to w0 and the value to w1/x1,
@@ -1845,8 +1880,49 @@ private:
 	// Runtime branches/calls need to be adjusted if rx space is different to rw space.
 	// Therefore can't mix GenBranch with GenBranchRuntime!
 
+	// DavCast: with the cycle counter in w18, store it before calling C code and reload it after
+	void ccSave()
+	{
+		if (ccInReg)
+			Str(w18, sh4_context_mem_operand(&sh4ctx.cycle_counter));
+	}
+	void ccLoad()
+	{
+		if (ccInReg)
+			Ldr(w18, sh4_context_mem_operand(&sh4ctx.cycle_counter));
+	}
+
+	// DavCast: end of a stub called with bl from the block: tail branch to the C handler, so it returns to the block.
+	// With the cycle counter in w18, call it instead so w18 can be saved and reloaded, then return.
+	template <typename R, typename... P>
+	void GenStubTailCall(R (*target)(P...), Condition cond = al)
+	{
+		if (!ccInReg)
+		{
+			GenBranchRuntime(target, cond);
+			return;
+		}
+		Label skip;
+		if (cond != al)
+			B(&skip, (Condition)((u32)cond ^ 1));
+		Str(x30, MemOperand(x28, StubLrOffset));
+		GenCallRuntime(target);
+		Ldr(x30, MemOperand(x28, StubLrOffset));
+		Ret();
+		if (cond != al)
+			Bind(&skip);
+	}
+
 	template <typename R, typename... P>
 	void GenCallRuntime(R (*function)(P...))
+	{
+		ccSave();
+		GenCallRuntimeNoSync(function);
+		ccLoad();
+	}
+
+	template <typename R, typename... P>
+	void GenCallRuntimeNoSync(R (*function)(P...))
 	{
 		ptrdiff_t offset = reinterpret_cast<uintptr_t>(function) - reinterpret_cast<uintptr_t>(CC_RW2RX(GetBuffer()->GetStartAddress<void*>()));
 		verify((offset & 3) == 0);
