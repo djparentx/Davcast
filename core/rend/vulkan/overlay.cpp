@@ -128,10 +128,6 @@ void VulkanOverlay::Draw(vk::CommandBuffer commandBuffer, vk::Extent2D viewport,
 	VulkanContext *context = VulkanContext::Instance();
 	context->RotatePresentQuad(vtx);
 #endif
-#ifndef LIBRETRO
-	VulkanContext *context = VulkanContext::Instance();
-	context->RotatePresentQuad(vtx);
-#endif
 
 	if (vmu)
 	{
@@ -209,14 +205,9 @@ void VulkanOverlay::Draw(vk::CommandBuffer commandBuffer, vk::Extent2D viewport,
 			else
 			{
 				y = vmu_padding;
-#ifndef LIBRETRO
-			context->SetPresentViewport(commandBuffer, x, y, w, h);
-			context->SetPresentScissor(commandBuffer, x, y, w, h);
-#else
 				if (i & 1)
 					y += vmu_padding + h;
 			}
-#endif
 #endif
 #ifndef LIBRETRO
 			context->SetPresentViewport(commandBuffer, x, y, w, h);
@@ -241,15 +232,10 @@ void VulkanOverlay::Draw(vk::CommandBuffer commandBuffer, vk::Extent2D viewport,
 
 			auto [x, y] = getCrosshairPosition(i);
 #ifdef LIBRETRO
-#ifndef LIBRETRO
-			context->SetPresentViewport(commandBuffer, x, y, w, h);
-			context->SetPresentScissor(commandBuffer, x, y, w, h);
-#else
 			float w = lightgun_crosshair_size * scaling / config::ScreenStretching * 100.f;
 			float h = lightgun_crosshair_size * scaling;
 			x /= config::ScreenStretching / 100.f;
 #else
-#endif
 			float w = config::CrosshairSize * scaling;
 			float h = config::CrosshairSize * scaling;
 #endif
