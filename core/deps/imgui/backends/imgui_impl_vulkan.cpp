@@ -509,13 +509,39 @@ static void ImGui_ImplVulkan_SetupRenderState(ImDrawData* draw_data, VkPipeline 
     // Our visible imgui space lies from draw_data->DisplayPps (top left) to draw_data->DisplayPos+data_data->DisplaySize (bottom right). DisplayPos is (0,0) for single viewport apps.
     {
         float scale[2];
-        scale[0] = 2.0f / draw_data->DisplaySize.x;
-        scale[1] = 2.0f / draw_data->DisplaySize.y;
-        float translate[2];
-        translate[0] = -1.0f - draw_data->DisplayPos.x * scale[0];
-        translate[1] = -1.0f - draw_data->DisplayPos.y * scale[1];
+        {
+        if (bd->VulkanInitInfo.PresentRotated)
+        {
+            // DavCast: the vertices were turned on upload, relative to DisplayPos
+            scale[0] = 2.0f / draw_data->DisplaySize.y;
+            scale[1] = 2.0f / draw_data->DisplaySize.x;
+            translate[0] = -1.0f;
+            translate[1] = -1.0f;
+        }
+        else
+        {
+            scale[0] = 2.0f / draw_data->DisplaySize.x;
+            scale[1] = 2.0f / draw_data->DisplaySize.y;
+            translate[0] = -1.0f - draw_data->DisplayPos.x * scale[0];
+            translate[1] = -1.0f - draw_data->DisplayPos.y * scale[1];
+        }
+            scale[1] = 2.0f / draw_data->DisplaySize.x;
+            translate[0] = -1.0f;
+            translate[1] = -1.0f;
+        }
+        else
+        {
+            scale[0] = 2.0f / draw_data->DisplaySize.x;
+            scale[1] = 2.0f / draw_data->DisplaySize.y;
+            translate[0] = -1.0f - draw_data->DisplayPos.x * scale[0];
+            translate[1] = -1.0f - draw_data->DisplayPos.y * scale[1];
+        }
         vkCmdPushConstants(command_buffer, bd->PipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, sizeof(float) * 0, sizeof(float) * 2, scale);
         vkCmdPushConstants(command_buffer, bd->PipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, sizeof(float) * 2, sizeof(float) * 2, translate);
+    // DavCast: rotated presentation, the swap chain is fb_height x fb_width
+    const bool rotated = ImGui_ImplVulkan_GetBackendData()->VulkanInitInfo.PresentRotated;
+    const int vp_width = rotated ? fb_height : fb_width;
+    const int vp_height = rotated ? fb_width : fb_height;
     }
 }
 
@@ -527,6 +553,10 @@ void ImGui_ImplVulkan_RenderDrawData(ImDrawData* draw_data, VkCommandBuffer comm
     int fb_height = (int)(draw_data->DisplaySize.y * draw_data->FramebufferScale.y);
     if (fb_width <= 0 || fb_height <= 0)
         return;
+    // DavCast: rotated presentation, the swap chain is fb_height x fb_width
+    const bool rotated = ImGui_ImplVulkan_GetBackendData()->VulkanInitInfo.PresentRotated;
+    const int vp_width = rotated ? fb_height : fb_width;
+    const int vp_height = rotated ? fb_width : fb_height;
 
     // Catch up with texture updates. Most of the times, the list will have 1 element with an OK status, aka nothing to do.
     // (This almost always points to ImGui::GetPlatformIO().Textures[] but is part of ImDrawData to allow overriding or disabling texture updates).
@@ -557,9 +587,23 @@ void ImGui_ImplVulkan_RenderDrawData(ImDrawData* draw_data, VkCommandBuffer comm
     {
         // Create or resize the vertex/index buffers
         VkDeviceSize vertex_size = AlignBufferSize(draw_data->TotalVtxCount * sizeof(ImDrawVert), bd->BufferMemoryAlignment);
-        VkDeviceSize index_size = AlignBufferSize(draw_data->TotalIdxCount * sizeof(ImDrawIdx), bd->BufferMemoryAlignment);
+            if (rotated)
+            {
+                // DavCast: turn the vertices 90 degrees, window (x, y) -> swap chain (y, width - x)
+                for (const ImDrawVert& src : draw_list->VtxBuffer)
+                {
+                    *vtx_dst = src;
+                    vtx_dst->pos.x = src.pos.y - draw_data->DisplayPos.y;
+                    vtx_dst->pos.y = draw_data->DisplaySize.x - (src.pos.x - draw_data->DisplayPos.x);
+                    vtx_dst++;
+                }
+            }
+            else
+            {
+                memcpy(vtx_dst, draw_list->VtxBuffer.Data, draw_list->VtxBuffer.Size * sizeof(ImDrawVert));
+                vtx_dst += draw_list->VtxBuffer.Size;
+            }
         if (rb->VertexBuffer == VK_NULL_HANDLE || rb->VertexBufferSize < vertex_size)
-            CreateOrResizeBuffer(rb->VertexBuffer, rb->VertexBufferMemory, rb->VertexBufferSize, vertex_size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
         if (rb->IndexBuffer == VK_NULL_HANDLE || rb->IndexBufferSize < index_size)
             CreateOrResizeBuffer(rb->IndexBuffer, rb->IndexBufferMemory, rb->IndexBufferSize, index_size, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
 
@@ -572,9 +616,23 @@ void ImGui_ImplVulkan_RenderDrawData(ImDrawData* draw_data, VkCommandBuffer comm
         check_vk_result(err);
         for (const ImDrawList* draw_list : draw_data->CmdLists)
         {
-            memcpy(vtx_dst, draw_list->VtxBuffer.Data, draw_list->VtxBuffer.Size * sizeof(ImDrawVert));
+            if (rotated)
+            {
+                // DavCast: turn the vertices 90 degrees, window (x, y) -> swap chain (y, width - x)
+                for (const ImDrawVert& src : draw_list->VtxBuffer)
+    ImGui_ImplVulkan_SetupRenderState(draw_data, pipeline, command_buffer, rb, vp_width, vp_height);
+                    *vtx_dst = src;
+                    vtx_dst->pos.x = src.pos.y - draw_data->DisplayPos.y;
+                    vtx_dst->pos.y = draw_data->DisplaySize.x - (src.pos.x - draw_data->DisplayPos.x);
+                    vtx_dst++;
+                }
+            }
+            else
+            {
+                memcpy(vtx_dst, draw_list->VtxBuffer.Data, draw_list->VtxBuffer.Size * sizeof(ImDrawVert));
+                vtx_dst += draw_list->VtxBuffer.Size;
+            }
             memcpy(idx_dst, draw_list->IdxBuffer.Data, draw_list->IdxBuffer.Size * sizeof(ImDrawIdx));
-            vtx_dst += draw_list->VtxBuffer.Size;
             idx_dst += draw_list->IdxBuffer.Size;
         }
         VkMappedMemoryRange range[2] = {};
@@ -591,7 +649,7 @@ void ImGui_ImplVulkan_RenderDrawData(ImDrawData* draw_data, VkCommandBuffer comm
     }
 
     // Setup desired Vulkan state
-    ImGui_ImplVulkan_SetupRenderState(draw_data, pipeline, command_buffer, rb, fb_width, fb_height);
+                    ImGui_ImplVulkan_SetupRenderState(draw_data, pipeline, command_buffer, rb, vp_width, vp_height);
 
     // Setup render state structure (for callbacks and custom texture bindings)
     ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
@@ -612,15 +670,26 @@ void ImGui_ImplVulkan_RenderDrawData(ImDrawData* draw_data, VkCommandBuffer comm
     int global_idx_offset = 0;
     for (const ImDrawList* draw_list : draw_data->CmdLists)
     {
-        for (int cmd_i = 0; cmd_i < draw_list->CmdBuffer.Size; cmd_i++)
-        {
-            const ImDrawCmd* pcmd = &draw_list->CmdBuffer[cmd_i];
-            if (pcmd->UserCallback != nullptr)
+                if (rotated)
+                {
+                    // DavCast: same turn as the vertices
+                    scissor.offset.x = (int32_t)(clip_min.y);
+                    scissor.offset.y = (int32_t)(fb_width - clip_max.x);
+                    scissor.extent.width = (uint32_t)(clip_max.y - clip_min.y);
+                    scissor.extent.height = (uint32_t)(clip_max.x - clip_min.x);
+                }
+                else
+                {
+                    scissor.offset.x = (int32_t)(clip_min.x);
+                    scissor.offset.y = (int32_t)(clip_min.y);
+                    scissor.extent.width = (uint32_t)(clip_max.x - clip_min.x);
+                    scissor.extent.height = (uint32_t)(clip_max.y - clip_min.y);
+                }
             {
                 // User callback, registered via ImDrawList::AddCallback()
                 // (ImDrawCallback_ResetRenderState is a special callback value used by the user to request the renderer to reset render state.)
                 if (pcmd->UserCallback == ImDrawCallback_ResetRenderState)
-                    ImGui_ImplVulkan_SetupRenderState(draw_data, pipeline, command_buffer, rb, fb_width, fb_height);
+                    ImGui_ImplVulkan_SetupRenderState(draw_data, pipeline, command_buffer, rb, vp_width, vp_height);
                 else
                     pcmd->UserCallback(draw_list, pcmd);
                 last_desc_set = VK_NULL_HANDLE;
@@ -640,11 +709,22 @@ void ImGui_ImplVulkan_RenderDrawData(ImDrawData* draw_data, VkCommandBuffer comm
                     continue;
 
                 // Apply scissor/clipping rectangle
-                VkRect2D scissor;
-                scissor.offset.x = (int32_t)(clip_min.x);
-                scissor.offset.y = (int32_t)(clip_min.y);
-                scissor.extent.width = (uint32_t)(clip_max.x - clip_min.x);
-                scissor.extent.height = (uint32_t)(clip_max.y - clip_min.y);
+    VkRect2D scissor = { { 0, 0 }, { (uint32_t)vp_width, (uint32_t)vp_height } };
+                if (rotated)
+                {
+                    // DavCast: same turn as the vertices
+                    scissor.offset.x = (int32_t)(clip_min.y);
+                    scissor.offset.y = (int32_t)(fb_width - clip_max.x);
+                    scissor.extent.width = (uint32_t)(clip_max.y - clip_min.y);
+                    scissor.extent.height = (uint32_t)(clip_max.x - clip_min.x);
+                }
+                else
+                {
+                    scissor.offset.x = (int32_t)(clip_min.x);
+                    scissor.offset.y = (int32_t)(clip_min.y);
+                    scissor.extent.width = (uint32_t)(clip_max.x - clip_min.x);
+                    scissor.extent.height = (uint32_t)(clip_max.y - clip_min.y);
+                }
                 vkCmdSetScissor(command_buffer, 0, 1, &scissor);
 
                 // Bind DescriptorSet with font or user texture
@@ -669,7 +749,7 @@ void ImGui_ImplVulkan_RenderDrawData(ImDrawData* draw_data, VkCommandBuffer comm
     // If you use VK_DYNAMIC_STATE_VIEWPORT or VK_DYNAMIC_STATE_SCISSOR you are responsible for setting the values before rendering.
     // In theory we should aim to backup/restore those values but I am not sure this is possible.
     // We perform a call to vkCmdSetScissor() to set back a full viewport which is likely to fix things for 99% users but technically this is not perfect. (See github #4644)
-    VkRect2D scissor = { { 0, 0 }, { (uint32_t)fb_width, (uint32_t)fb_height } };
+    VkRect2D scissor = { { 0, 0 }, { (uint32_t)vp_width, (uint32_t)vp_height } };
     vkCmdSetScissor(command_buffer, 0, 1, &scissor);
 }
 

@@ -134,6 +134,12 @@ struct ImGui_ImplVulkan_InitInfo
     // - Shader inputs/outputs need to match ours. Code/data pointed to by the structure needs to survive for whole during of backend usage.
     VkShaderModuleCreateInfo        CustomShaderVertCreateInfo;
     VkShaderModuleCreateInfo        CustomShaderFragCreateInfo;
+
+    // DavCast: portrait swap chain behind a landscape window, turn the output 90 degrees
+    bool                            PresentRotated;
+
+    // DavCast: portrait swap chain behind a landscape window, turn the output 90 degrees
+    bool                            PresentRotated;
 };
 
 // Follow "Getting Started" link and check examples/ folder to learn about using backends!

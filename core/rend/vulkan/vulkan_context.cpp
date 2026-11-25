@@ -364,6 +364,8 @@ void VulkanContext::InitImgui()
 	initInfo.PipelineInfoMain.RenderPass = (VkRenderPass)*renderPass;
 	initInfo.MinImageCount = 2;
 	initInfo.ImageCount = GetSwapChainSize();
+	initInfo.PresentRotated = presentRotated;
+	initInfo.PresentRotated = presentRotated;
 #ifdef VK_DEBUG
 	initInfo.CheckVkResultFn = &CheckImGuiResult;
 #endif
@@ -744,7 +746,21 @@ void VulkanContext::CreateSwapChain()
 			{
 				// If the surface size is defined, the swap chain size must match
 				swapchainExtent = surfaceCapabilities.currentExtent;
+			// DavCast: a portrait swap chain behind a landscape window is a portrait panel shown as landscape (R50H)
+			const bool rotated = settings.display.width > settings.display.height
+					&& swapchainExtent.width < swapchainExtent.height;
+			if (rotated != presentRotated)
+				INFO_LOG(RENDERER, "Rotated presentation: %s (swap chain %d x %d, window %d x %d)", rotated ? "YES" : "NO",
+						swapchainExtent.width, swapchainExtent.height, settings.display.width, settings.display.height);
+			presentRotated = rotated;
 			}
+			// DavCast: a portrait swap chain behind a landscape window is a portrait panel shown as landscape (R50H)
+			const bool rotated = settings.display.width > settings.display.height
+					&& swapchainExtent.width < swapchainExtent.height;
+			if (rotated != presentRotated)
+				INFO_LOG(RENDERER, "Rotated presentation: %s (swap chain %d x %d, window %d x %d)", rotated ? "YES" : "NO",
+						swapchainExtent.width, swapchainExtent.height, settings.display.width, settings.display.height);
+			presentRotated = rotated;
 			SetWindowSize(swapchainExtent.width, swapchainExtent.height);
 			resized = false;
 			if (!IsValid())
@@ -1119,23 +1135,117 @@ void VulkanContext::DrawFrame(vk::ImageView imageView, const vk::Extent2D& exten
 
 	static const float scopeColor[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 	CommandBufferDebugScope _(commandBuffer, "DrawFrame", scopeColor);
+	const int windowWidth = presentRotated ? height : width;
+	const int windowHeight = presentRotated ? width : height;
+	getWindowboxDimensions(windowWidth, windowHeight, aspectRatio, dx, dy, config::Rotate90);
 
-	if (config::Rotate90)
-		quadRotatePipeline->BindPipeline(commandBuffer);
-	else
-		quadPipeline->BindPipeline(commandBuffer);
+	SetPresentViewport(commandBuffer, dx, dy, windowWidth - dx * 2, windowHeight - dy * 2);
+	SetPresentScissor(commandBuffer, dx, dy, windowWidth - dx * 2, windowHeight - dy * 2);
+	RotatePresentQuad(vtx);
 
 	int dx = 0;
 	int dy = 0;
-	getWindowboxDimensions(width, height, aspectRatio, dx, dy, config::Rotate90);
-	
-	vk::Viewport viewport(dx, dy, width - dx * 2, height - dy * 2);
-	commandBuffer.setViewport(0, viewport);
-	commandBuffer.setScissor(0, vk::Rect2D(vk::Offset2D(dx, dy), vk::Extent2D(width - dx * 2, height - dy * 2)));
+	const int windowWidth = presentRotated ? height : width;
+	const int windowHeight = presentRotated ? width : height;
+	getWindowboxDimensions(windowWidth, windowHeight, aspectRatio, dx, dy, config::Rotate90);
+void VulkanContext::SetPresentViewport(vk::CommandBuffer commandBuffer, float x, float y, float w, float h) const
+{
+	// Landscape window -> portrait swap chain, turned 90 degrees: window (x, y) lands at swap chain (y, window_width - x)
+	if (presentRotated)
+		commandBuffer.setViewport(0, vk::Viewport(y, (float)height - x - w, h, w));
+	else
+		commandBuffer.setViewport(0, vk::Viewport(x, y, w, h));
+}
+
+void VulkanContext::SetPresentScissor(vk::CommandBuffer commandBuffer, int x, int y, int w, int h) const
+{
+	if (presentRotated)
+	{
+		const int rx = y;
+		const int ry = (int)height - x - w;
+		x = rx;
+		y = ry;
+		std::swap(w, h);
+	}
+	// vkCmdSetScissor() doesn't accept negative offsets
+	if (x < 0)
+	{
+		w += x;
+		x = 0;
+	}
+	if (y < 0)
+	{
+		h += y;
+		y = 0;
+	}
+	commandBuffer.setScissor(0, vk::Rect2D(vk::Offset2D(x, y), vk::Extent2D(std::max(w, 0), std::max(h, 0))));
+}
+
+void VulkanContext::RotatePresentQuad(QuadVertex vtx[4]) const
+{
+	// Clip-space turn matching SetPresentViewport(): (x, y) -> (y, -x)
+	if (presentRotated)
+		for (int i = 0; i < 4; i++)
+		{
+			const float x = vtx[i].x;
+			vtx[i].x = vtx[i].y;
+			vtx[i].y = -x;
+		}
+}
+
+
+	SetPresentViewport(commandBuffer, dx, dy, windowWidth - dx * 2, windowHeight - dy * 2);
+	SetPresentScissor(commandBuffer, dx, dy, windowWidth - dx * 2, windowHeight - dy * 2);
+	RotatePresentQuad(vtx);
 	if (config::Rotate90)
 		quadRotateDrawer->Draw(commandBuffer, imageView, vtx, !config::LinearInterpolation);
 	else
 		quadDrawer->Draw(commandBuffer, imageView, vtx, !config::LinearInterpolation);
+}
+
+void VulkanContext::SetPresentViewport(vk::CommandBuffer commandBuffer, float x, float y, float w, float h) const
+{
+	// Landscape window -> portrait swap chain, turned 90 degrees: window (x, y) lands at swap chain (y, window_width - x)
+	if (presentRotated)
+		commandBuffer.setViewport(0, vk::Viewport(y, (float)height - x - w, h, w));
+	else
+		commandBuffer.setViewport(0, vk::Viewport(x, y, w, h));
+		 overlay->Draw(GetCurrentCommandBuffer(), presentRotated ? vk::Extent2D(height, width) : vk::Extent2D(width, height), scaling, vmu, crosshair);
+
+void VulkanContext::SetPresentScissor(vk::CommandBuffer commandBuffer, int x, int y, int w, int h) const
+{
+	if (presentRotated)
+	{
+		const int rx = y;
+		const int ry = (int)height - x - w;
+		x = rx;
+		y = ry;
+		std::swap(w, h);
+	}
+	// vkCmdSetScissor() doesn't accept negative offsets
+	if (x < 0)
+	{
+		w += x;
+		x = 0;
+	}
+	if (y < 0)
+	{
+		h += y;
+		y = 0;
+	}
+	commandBuffer.setScissor(0, vk::Rect2D(vk::Offset2D(x, y), vk::Extent2D(std::max(w, 0), std::max(h, 0))));
+}
+
+void VulkanContext::RotatePresentQuad(QuadVertex vtx[4]) const
+{
+	// Clip-space turn matching SetPresentViewport(): (x, y) -> (y, -x)
+	if (presentRotated)
+		for (int i = 0; i < 4; i++)
+		{
+			const float x = vtx[i].x;
+			vtx[i].x = vtx[i].y;
+			vtx[i].y = -x;
+		}
 }
 
 void VulkanContext::WaitIdle() const
@@ -1155,7 +1265,7 @@ vk::CommandBuffer VulkanContext::PrepareOverlay(bool vmu, bool crosshair)
  void VulkanContext::DrawOverlay(float scaling, bool vmu, bool crosshair)
 {
 	 if (IsValid())
-		 overlay->Draw(GetCurrentCommandBuffer(), vk::Extent2D(width, height), scaling, vmu, crosshair);
+		 overlay->Draw(GetCurrentCommandBuffer(), presentRotated ? vk::Extent2D(height, width) : vk::Extent2D(width, height), scaling, vmu, crosshair);
 }
 
 extern Renderer *renderer;
@@ -1380,14 +1490,17 @@ void VulkanContext::DoSwapAutomation()
 			img += subresourceLayout.offset;
 
 			u8 *end = img + settings.display.width * settings.display.height * 4;
+		// DavCast: rotated presentation, the emulator and the UI get the landscape size
+		const u32 displayWidth = presentRotated ? height : width;
+		const u32 displayHeight = presentRotated ? width : height;
 			if (!supportsBlit && presentFormat == vk::Format::eB8G8R8A8Unorm)
 			{
 				for (u8 *p = img; p < end; p += 4)
-				{
-					u8 b = p[0];
+		if (displayWidth != 0)
+			settings.display.width = displayWidth;
 					p[0] = p[2];
-					p[2] = b;
-					p[3] = 0xff;
+		if (displayHeight != 0)
+			settings.display.height = displayHeight;
 				}
 			}
 			else
@@ -1435,14 +1548,17 @@ void VulkanContext::SetWindowSize(u32 width, u32 height)
 	{
 		this->width = width;
 		this->height = height;
+		// DavCast: rotated presentation, the emulator and the UI get the landscape size
+		const u32 displayWidth = presentRotated ? height : width;
+		const u32 displayHeight = presentRotated ? width : height;
 		// When the window is minimized, it can happen that the max surface dimension is 0,0
 		// In this case, the context becomes invalid but we keep the previous
 		// dimensions to not confuse the renderer and imgui
-		if (width != 0)
-			settings.display.width = width;
+		if (displayWidth != 0)
+			settings.display.width = displayWidth;
 
-		if (height != 0)
-			settings.display.height = height;
+		if (displayHeight != 0)
+			settings.display.height = displayHeight;
 
 		resize();
 	}

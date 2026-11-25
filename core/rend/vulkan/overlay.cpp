@@ -124,6 +124,14 @@ void VulkanOverlay::Draw(vk::CommandBuffer commandBuffer, vk::Extent2D viewport,
 		{ -1.f,  1.f, 0.f, 0.f, 0.f },
 		{  1.f,  1.f, 0.f, 1.f, 0.f },
 	};
+#ifndef LIBRETRO
+	VulkanContext *context = VulkanContext::Instance();
+	context->RotatePresentQuad(vtx);
+#endif
+#ifndef LIBRETRO
+	VulkanContext *context = VulkanContext::Instance();
+	context->RotatePresentQuad(vtx);
+#endif
 
 	if (vmu)
 	{
@@ -201,13 +209,23 @@ void VulkanOverlay::Draw(vk::CommandBuffer commandBuffer, vk::Extent2D viewport,
 			else
 			{
 				y = vmu_padding;
+#ifndef LIBRETRO
+			context->SetPresentViewport(commandBuffer, x, y, w, h);
+			context->SetPresentScissor(commandBuffer, x, y, w, h);
+#else
 				if (i & 1)
 					y += vmu_padding + h;
 			}
 #endif
+#endif
+#ifndef LIBRETRO
+			context->SetPresentViewport(commandBuffer, x, y, w, h);
+			context->SetPresentScissor(commandBuffer, x, y, w, h);
+#else
 			vk::Viewport viewport(x, y, w, h);
 			commandBuffer.setViewport(0, viewport);
 			commandBuffer.setScissor(0, vk::Rect2D(vk::Offset2D(x, y), vk::Extent2D(w, h)));
+#endif
 
 			drawers[i]->Draw(commandBuffer, vmuTextures[i]->GetImageView(), vtx, true, color);
 		}
@@ -223,19 +241,29 @@ void VulkanOverlay::Draw(vk::CommandBuffer commandBuffer, vk::Extent2D viewport,
 
 			auto [x, y] = getCrosshairPosition(i);
 #ifdef LIBRETRO
+#ifndef LIBRETRO
+			context->SetPresentViewport(commandBuffer, x, y, w, h);
+			context->SetPresentScissor(commandBuffer, x, y, w, h);
+#else
 			float w = lightgun_crosshair_size * scaling / config::ScreenStretching * 100.f;
 			float h = lightgun_crosshair_size * scaling;
 			x /= config::ScreenStretching / 100.f;
 #else
+#endif
 			float w = config::CrosshairSize * scaling;
 			float h = config::CrosshairSize * scaling;
 #endif
 			x -= w / 2;
 			y -= h / 2;
+#ifndef LIBRETRO
+			context->SetPresentViewport(commandBuffer, x, y, w, h);
+			context->SetPresentScissor(commandBuffer, x, y, w, h);
+#else
 			vk::Viewport viewport(x, y, w, h);
 			commandBuffer.setViewport(0, viewport);
 			commandBuffer.setScissor(0, vk::Rect2D(vk::Offset2D(std::max(0.f, x), std::max(0.f, y)),
 					vk::Extent2D(w, h)));
+#endif
 			u32 color = config::CrosshairColor[i];
 			float xhairColor[4] {
 				(color & 0xff) / 255.f,

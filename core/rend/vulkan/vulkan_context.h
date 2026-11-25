@@ -119,6 +119,22 @@ public:
 	vk::CommandBuffer GetCurrentCommandBuffer() const { return *commandBuffers[GetCurrentImageIndex()]; }
 	vk::DescriptorPool GetDescriptorPool() const { return *descriptorPool; }
 	vk::Extent2D GetViewPort() const { return { (u32)settings.display.width, (u32)settings.display.height }; }
+	// DavCast: portrait swap chain behind a landscape window (portrait panel shown as landscape). The swap chain stays
+	// portrait, draws to it are turned 90 degrees and the rest of the emulator gets the landscape size.
+	bool IsPresentRotated() const { return presentRotated; }
+	// Landscape window rectangle -> swap chain viewport/scissor
+	void SetPresentViewport(vk::CommandBuffer commandBuffer, float x, float y, float w, float h) const;
+	void SetPresentScissor(vk::CommandBuffer commandBuffer, int x, int y, int w, int h) const;
+	// Turns the clip-space corners of a quad drawn to the swap chain
+	void RotatePresentQuad(QuadVertex vtx[4]) const;
+	// DavCast: portrait swap chain behind a landscape window (portrait panel shown as landscape). The swap chain stays
+	// portrait, draws to it are turned 90 degrees and the rest of the emulator gets the landscape size.
+	bool IsPresentRotated() const { return presentRotated; }
+	// Landscape window rectangle -> swap chain viewport/scissor
+	void SetPresentViewport(vk::CommandBuffer commandBuffer, float x, float y, float w, float h) const;
+	void SetPresentScissor(vk::CommandBuffer commandBuffer, int x, int y, int w, int h) const;
+	// Turns the clip-space corners of a quad drawn to the swap chain
+	void RotatePresentQuad(QuadVertex vtx[4]) const;
 	vk::SwapchainKHR GetSwapChain() const { return *swapChain; }
 	u32 GetSwapChainSize() const { return (u32)imageViews.size(); }
 	int GetCurrentImageIndex() const { return currentImage; }
@@ -206,16 +222,18 @@ private:
 	void InitImgui();
 	void DoSwapAutomation();
 	void DrawFrame(vk::ImageView imageView, const vk::Extent2D& extent, float aspectRatio);
-	vk::SurfaceKHR GetSurface() const { return *surface; }
+	u32 width = 0;	// swap chain size
 
+	bool presentRotated = false;
 	bool HasSurfaceDimensionChanged() const;
 	void SetWindowSize(u32 width, u32 height);
 
 	VMAllocator allocator;
 	bool rendering = false;
 	bool renderDone = false;
-	u32 width = 0;
+	u32 width = 0;	// swap chain size
 	u32 height = 0;
+	bool presentRotated = false;
 	bool resized = false;
 	bool swapOnVSync = true;
 	vk::UniqueInstance instance;
