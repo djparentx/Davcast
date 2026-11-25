@@ -47,6 +47,7 @@ struct CHDDisc : Disc
 
 private:
 	// DavCast: cache of decoded hunks, and a thread that decodes the next hunk before it is read.
+	// DAVCAST_CHD_PREFETCH=0: one hunk, no thread (as before)
 	static constexpr u32 NoHunk = 0xFFFFFFFF;
 	static constexpr u32 CacheSize = 4;
 	struct CachedHunk
@@ -56,8 +57,10 @@ private:
 		u64 lastUse = 0;
 	};
 	CachedHunk cache[CacheSize];
+	u32 cacheCount = 1;
 	u64 useCounter = 0;
 	u8 *spare[2] {};			// decode buffers: [0] reading thread, [1] worker
+	bool prefetch = false;
 	std::mutex readMutex;		// one reading thread at a time (spare[0], readerHunk)
 	std::mutex cacheMutex;		// everything below, and the cache
 	std::mutex chdMutex;		// chd_read: libchdr is not thread safe
@@ -133,16 +136,20 @@ struct CHDTrack : TrackFile
 
 void CHDDisc::initCache()
 {
-	for (CachedHunk& c : cache)
-		c.mem = new u8[hunkbytes];
+	const char *env = getenv("DAVCAST_CHD_PREFETCH");
+	prefetch = env == nullptr || env[0] != '0';
+	cacheCount = prefetch ? CacheSize : 1;
+	for (u32 i = 0; i < cacheCount; i++)
+		cache[i].mem = new u8[hunkbytes];
 	spare[0] = new u8[hunkbytes];
-	spare[1] = new u8[hunkbytes];
+	if (prefetch)
+		spare[1] = new u8[hunkbytes];
 }
 
 // cacheMutex must be held
 CHDDisc::CachedHunk *CHDDisc::find(u32 hunk)
 {
-	for (u32 i = 0; i < CacheSize; i++)
+	for (u32 i = 0; i < cacheCount; i++)
 		if (cache[i].hunk == hunk)
 			return &cache[i];
 	return nullptr;
@@ -155,7 +162,7 @@ CHDDisc::CachedHunk *CHDDisc::install(u32 hunk, int spareIndex)
 	if (entry == nullptr)
 	{
 		entry = &cache[0];
-		for (u32 i = 1; i < CacheSize; i++)
+		for (u32 i = 1; i < cacheCount; i++)
 			if (cache[i].lastUse < entry->lastUse)
 				entry = &cache[i];
 	}
@@ -168,7 +175,7 @@ CHDDisc::CachedHunk *CHDDisc::install(u32 hunk, int spareIndex)
 // cacheMutex must be held. Asks the worker to decode this hunk.
 void CHDDisc::request(u32 hunk)
 {
-	if (hunk >= totalHunks || hunk == requested || hunk == workerHunk || hunk == readerHunk
+	if (!prefetch || hunk >= totalHunks || hunk == requested || hunk == workerHunk || hunk == readerHunk
 			|| find(hunk) != nullptr)
 		return;
 	requested = hunk;

@@ -110,7 +110,9 @@ void mainui_loop(bool forceStart)
 		if (mainui_rend_frame() && imguiDriver != nullptr)
 		{
 			try {
+				const perf::Clock::time_point presentStart = perf::Clock::now();
 				imguiDriver->present();
+				perf::addPresentTime(perf::elapsedMs(presentStart));
 			} catch (const FlycastException& e) {
 				forceReinit = true;
 			}

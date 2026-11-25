@@ -24,6 +24,8 @@
 #include "hw/sh4/sh4_sched.h"
 #include "cfg/option.h"
 #include <cstring>
+#include "ui/perf_counters.h"
+#include <cstdlib>
 #include <unordered_map>
 
 namespace idleskip
@@ -32,6 +34,15 @@ namespace idleskip
 constexpr int MaxPassCycles = 400;
 
 static std::unordered_map<u32, IdleLoop> loops;
+
+static bool enabled()
+{
+	static const bool value = [] {
+		const char *env = getenv("DAVCAST_IDLESKIP");
+		return env == nullptr || env[0] != '0';
+	}();
+	return value;
+}
 
 static bool isGpr(const shil_param& p) {
 	return p.is_r32i() && p._reg >= reg_r0 && p._reg <= reg_r15;
@@ -96,7 +107,7 @@ static bool isCounterTest(u32 addr, u32 baseReg, u32 counterOff)
 
 IdleLoop *match(const RuntimeBlockInfo *block)
 {
-	if (!config::DynarecIdleSkip || (block->BlockType >> 3) != BET_CLS_COND || block->oplist.size() != 7 || !isRam(block->vaddr))
+	if (!config::DynarecIdleSkip || !enabled() || (block->BlockType >> 3) != BET_CLS_COND || block->oplist.size() != 7 || !isRam(block->vaddr))
 		return nullptr;
 	const std::vector<shil_opcode>& ops = block->oplist;
 	// readm P1 <- Rb [+ oc]
@@ -229,6 +240,7 @@ void check(IdleLoop *loop, Sh4Context *ctx)
 				cycles = (int)(cycles + crossed * SH4_TIMESLICE - skipped);
 				ctx->cycle_counter = cycles;
 				ctx->sh4_sched_next -= (int)(crossed * SH4_TIMESLICE);
+				perf::addIdleSkip((u32)skipped);
 			}
 		}
 	}

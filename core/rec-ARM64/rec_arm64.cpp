@@ -44,6 +44,7 @@ using namespace vixl::aarch64;
 #include "hw/mem/addrspace.h"
 #include "oslib/virtmem.h"
 #include "emulator.h"
+#include "blockmap.h"
 #include "idleskip.h"
 #include "cfg/option.h"
 
@@ -96,7 +97,7 @@ static int directRegIndex(u32 code, u32 base)
 }
 
 // DavCast: SH4 cycle counter kept in w18 inside generated code (not with the mmu).
-// ctx.cycle_counter is only up to date around calls to C code
+// ctx.cycle_counter is only up to date around calls to C code. DAVCAST_CC_REG=0: always in memory
 static bool ccInReg;
 // lr of a stub calling C code is kept just below the context (Sh4RCB padding)
 constexpr int StubLrOffset = -8;
@@ -104,6 +105,16 @@ static_assert(offsetof(Sh4RCB, cntx) - offsetof(Sh4RCB, _pad) >= 8, "no room bel
 
 static int sizeIndex(u32 size) {
 	return size == 1 ? 0 : size == 2 ? 1 : size == 4 ? 2 : 3;
+}
+
+// DAVCAST_FAST_FTRV=0: double precision ftrv/fipr, bit-identical to the interpreter
+static bool fastFtrv()
+{
+	static const bool value = [] {
+		const char *env = getenv("DAVCAST_FAST_FTRV");
+		return env == nullptr || env[0] != '0';
+	}();
+	return value;
 }
 
 static void jitWriteProtect(Sh4CodeBuffer &codeBuffer, bool enable)
@@ -966,9 +977,9 @@ public:
 				break;
 
 			// Double precision NEON, bit-identical to the canonical innerProduct() implementations
-			// DavCast: single precision when the Dynarec.FastMatrix option is on
+			// DavCast: single precision unless DAVCAST_FAST_FTRV=0
 			case shop_fipr:
-				if (config::DynarecFastMatrix)
+				if (config::DynarecFastMatrix && fastFtrv())
 				{
 					Add(x9, x28, op.rs1.reg_offset());
 					Ld1(v0.V4S(), MemOperand(x9));
@@ -1014,7 +1025,7 @@ public:
 				break;
 
 			case shop_ftrv:
-				if (config::DynarecFastMatrix)
+				if (config::DynarecFastMatrix && fastFtrv())
 				{
 					Add(x9, x28, op.rs1.reg_offset());
 					Ld1(v16.V4S(), MemOperand(x9));
@@ -1491,7 +1502,8 @@ public:
 		Label no_update;
 		Label intc_sched;
 		Label end_mainloop;
-		ccInReg = !mmu_enabled();
+		const char *ccEnv = getenv("DAVCAST_CC_REG");
+		ccInReg = !mmu_enabled() && (ccEnv == nullptr || ccEnv[0] != '0');
 
 		// int arm64_intc_sched(u32 pc, int cycle_counter)
 		arm64_intc_sched = GetCursorAddress<DynaCode *>();
@@ -2648,6 +2660,7 @@ public:
 
 		delete compiler;
 		compiler = nullptr;
+		blockmap::onBlock(block, CC_RW2RX((void *)block->code));
 	}
 
 	void canonStart(const shil_opcode *op) override
@@ -2674,12 +2687,14 @@ public:
 			return;
 		jitWriteProtect(*codeBuffer, false);
 		compiler = new Arm64Assembler(*sh4ctx, *codeBuffer);
+		const void *mainloopStart = CC_RW2RX(codeBuffer->get());
 
 		compiler->GenMainloop();
 
 		delete compiler;
 		compiler = nullptr;
 		jitWriteProtect(*codeBuffer, true);
+		blockmap::onMainloop(mainloopStart, CC_RW2RX(codeBuffer->get()));
 	}
 
 	RuntimeBlockInfo* allocateBlock() override

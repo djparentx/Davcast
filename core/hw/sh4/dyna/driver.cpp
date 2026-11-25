@@ -11,6 +11,7 @@
 #include "blockmanager.h"
 #include "ngen.h"
 #include "decoder.h"
+#include "ui/perf_counters.h"
 #include "oslib/virtmem.h"
 
 #if FEAT_SHREC != DYNAREC_NONE
@@ -79,6 +80,7 @@ void Sh4Recompiler::clear_temp_cache(bool full)
 void Sh4Recompiler::ResetCache()
 {
 	INFO_LOG(DYNAREC, "recSh4:Dynarec Cache clear at %08X free space %d", getContext()->pc, codeBuffer.getFreeSpace());
+	perf::onCacheFlush();
 	codeBuffer.reset(false);
 	bm_ResetCache();
 	smc_hotspots.clear();
@@ -184,6 +186,7 @@ static DynarecCodeEntryPtr compilePC(u32 blockcheck_failures)
 	verify(rbi->code != nullptr);
 
 	bm_AddBlock(rbi);
+	perf::onBlockCompiled();
 
 	codeBuffer.useTempBuffer(false);
 
@@ -217,6 +220,7 @@ void (*ngen_FailedToFindBlock)() = &ngen_FailedToFindBlock_internal;
 DynarecCodeEntryPtr DYNACALL rdv_BlockCheckFail(u32 addr)
 {
 	DEBUG_LOG(DYNAREC, "rdv_BlockCheckFail @ %08x", addr);
+	perf::onBlockCheckFail();
 	u32 blockcheck_failures = 0;
 	if (mmu_enabled())
 	{
