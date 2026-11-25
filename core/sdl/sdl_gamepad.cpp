@@ -108,7 +108,7 @@ public:
 				set_axis(dc_axis, bind.value.axis.axis, bind.value.axis.direction == -1 ? false : true);
 			}
 			else if (bind.bindType == SDL_CONTROLLER_BINDTYPE_BUTTON) {
-				set_axis(dc_axis, bind.value.button, positive);
+				set_button(dc_axis, bind.value.button);
 			}
 			else if (bind.bindType == SDL_CONTROLLER_BINDTYPE_HAT)
 			{
