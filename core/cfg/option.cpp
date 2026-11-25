@@ -113,7 +113,7 @@ Option<bool> IntegerScale("rend.IntegerScale", false);
 Option<bool> LinearInterpolation("rend.LinearInterpolation", true);
 Option<bool> VSync("rend.vsync", false);
 Option<int64_t> PixelBufferSize("rend.PixelBufferSize", 512_MB);
-Option<int> AnisotropicFiltering("rend.AnisotropicFiltering", 16);
+Option<int> AnisotropicFiltering("rend.AnisotropicFiltering", 8);
 Option<int> TextureFiltering("rend.TextureFiltering", 0); // Default
 Option<bool> ThreadedRendering("rend.ThreadedRendering", true);
 Option<bool> DupeFrames("rend.DupeFrames", false);
