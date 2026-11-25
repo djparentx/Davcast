@@ -27,7 +27,7 @@ namespace config {
 Option<bool> DynarecEnabled("Dynarec.Enabled", true);
 Option<bool> DynarecIdleSkip("Dynarec.IdleSkip", true);
 Option<bool> DynarecFastMatrix("Dynarec.FastMatrix", true);
-Option<int> Sh4Clock("Sh4Clock", 200);
+Option<int> Sh4Clock("Sh4Clock", 150);
 
 // General
 
