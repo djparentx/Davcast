@@ -72,6 +72,8 @@ enum class GuiState {
 	Achievements,
 };
 extern GuiState gui_state;
+// B pressed this frame with no popup open: screens treat it as Back
+extern bool gui_back_pressed;
 
 void gui_setState(GuiState newState);
 

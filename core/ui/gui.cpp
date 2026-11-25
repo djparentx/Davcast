@@ -71,6 +71,7 @@ std::unique_ptr<ImGuiDriver> imguiDriver;
 
 static bool inited = false;
 GuiState gui_state = GuiState::Main;
+bool gui_back_pressed;
 static bool commandLineStart;
 std::string launchOnExitUri;
 static u32 mouseButtons;
@@ -586,7 +587,7 @@ static void gui_display_commands()
 		ImguiStyleVar _1{ImGuiStyleVar_FramePadding, ScaledVec2(12.f, 3.f)};
 
 		// Resume
-		if (IconButton(ICON_FA_PLAY, T("Resume"), ScaledVec2(buttonWidth, 50)).realize())
+		if (IconButton(ICON_FA_PLAY, T("Resume"), ScaledVec2(buttonWidth, 50)).realize() || gui_back_pressed)
 		{
 			GamepadDevice::load_system_mappings();
 			gui_setState(GuiState::Closed);
@@ -598,13 +599,13 @@ static void gui_display_commands()
 			if (IconButton(ICON_FA_MASK, T("Cheats"), ScaledVec2(buttonWidth, 50)).realize() && !settings.network.online)
 				gui_setState(GuiState::Cheats);
 		}
-		// Achievements
-		{
-			DisabledScope _{!achievements::isActive()};
-
-			if (IconButton(ICON_FA_TROPHY, T("Achievements"), ScaledVec2(buttonWidth, 50)).realize() && achievements::isActive())
-				gui_setState(GuiState::Achievements);
-		}
+//		// Achievements
+//		{
+//			DisabledScope _{!achievements::isActive()};
+//
+//			if (IconButton(ICON_FA_TROPHY, T("Achievements"), ScaledVec2(buttonWidth, 50)).realize() && achievements::isActive())
+//				gui_setState(GuiState::Achievements);
+//		}
 		// Barcode
 		if (card_reader::barcodeAvailable())
 		{
@@ -920,7 +921,7 @@ static void gui_display_content()
     {
     	IconButton cancelBtn(T("Cancel"));
 		ImGui::SameLine(ImGui::GetContentRegionMax().x - cancelBtn.width());
-		if (cancelBtn.realize())
+		if (cancelBtn.realize() || gui_back_pressed)
 			gui_setState(GuiState::Commands);
     }
     ImGui::PopStyleVar();
@@ -1352,8 +1353,11 @@ void gui_display_ui()
 		}
 	}
 
+	const bool popupWasOpen = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+	const bool textInputActive = ImGui::GetIO().WantTextInput;
 	gui_newFrame();
 	ImGui::NewFrame();
+	gui_back_pressed = !popupWasOpen && !textInputActive && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false);
 	error_msg_shown = false;
 	bool gui_open = gui_is_open();
 

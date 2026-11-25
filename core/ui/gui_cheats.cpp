@@ -120,7 +120,7 @@ void gui_cheats()
 #endif
 
 		ImGui::SameLine();
-		if (ImGui::Button(closeLbl))
+		if (ImGui::Button(closeLbl) || gui_back_pressed)
 			gui_setState(GuiState::Commands);
 
 		ImGui::Unindent(uiScaled(10));

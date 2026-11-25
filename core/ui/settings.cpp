@@ -218,7 +218,7 @@ void gui_display_settings()
     		| ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse);
 	ImVec2 normal_padding = ImGui::GetStyle().FramePadding;
 
-    if (ImGui::Button(T("Done"), ScaledVec2(100, 30)))
+    if (ImGui::Button(T("Done"), ScaledVec2(100, 30)) || gui_back_pressed)
     {
     	if (uiUserScaleUpdated)
     	{
