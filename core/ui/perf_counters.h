@@ -16,40 +16,16 @@
 */
 #pragma once
 #include <chrono>
-#include <string>
 #include "types.h"
 
-// Performance counters for the on-screen diagnostics overlay.
-// Modeled on DavStation's System::UpdatePerformanceCounters().
+// Performance counters for the on-screen overlay (Show Speed / Show CPU / Show GPU).
 namespace perf
 {
-using Clock = std::chrono::steady_clock;
-
-inline double elapsedMs(Clock::time_point start) {
-	return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
-}
-
-// TEMPORARY diagnostics: GL renderer event counters, averaged per rendered frame
-enum GlStat {
-	GlDraw,			// glDrawElements / glDrawArrays calls
-	GlPoly,			// polygon params walked by the draw lists
-	GlPolySkip,		// polygon params skipped (merged, too small or depth never)
-	GlProgram,		// glUseProgram calls that reached the driver
-	GlTexBind,		// glBindTexture calls that reached the driver
-	GlTexParam,		// glTexParameteri calls that reached the driver
-	GlTexParamF,	// uncached glTexParameterf calls
-	GlUniform,		// glUniform calls in SetGPState
-	GlState,		// other state calls that reached the driver (blend, depth, stencil, cull, enable)
-	GlStatCount
-};
-
 #ifndef LIBRETRO
 // emulation thread, once per emulated vblank
 void onVblank();
 // render thread, once per rendered frame
 void onFrame();
-void addPresentTime(double ms);
-void addSyncWait(double ms);
 
 float getSpeed();
 float getEmuCpuUsage();
@@ -59,50 +35,7 @@ float getRendCpuTime();
 float getMinFrameTime();
 float getAvgFrameTime();
 float getMaxFrameTime();
-float getPresentAvg();
-float getPresentMax();
-float getSyncWaitAvg();
-
-// TEMPORARY diagnostics, remove after optimization
-bool diagFinishEnabled();
-void addFinishTime(double ms);
-void addProcessTime(double ms);
-void addRenderTime(double ms);
-void addOsdTime(double ms);
-void addTexUpdate(double ms);
-void addTexUpload(double ms);
-void onRenderedFrame();
-void addEmuRenderWait(double ms);
-void addEmuAudioWait(double ms);
-void onTaFrame(bool skipped);
-void onBlockCompiled();
-void onCacheFlush();
-void onBlockCheckFail();
-// emulation thread: sh4 cycles skipped by the wait loop skip
-void addIdleSkip(u32 cycles);
-void addAicaWait(double ms);
-void setAicaCpuNs(u64 ns);
-// render thread, GL renderer: count one GL event
-void glStat(GlStat stat);
-std::string getDiagText();
 #else
 inline void onVblank() {}
-inline void addSyncWait(double) {}
-inline bool diagFinishEnabled() { return false; }
-inline void addFinishTime(double) {}
-inline void addProcessTime(double) {}
-inline void addRenderTime(double) {}
-inline void addOsdTime(double) {}
-inline void addTexUpdate(double) {}
-inline void addTexUpload(double) {}
-inline void onRenderedFrame() {}
-inline void addEmuRenderWait(double) {}
-inline void addEmuAudioWait(double) {}
-inline void onTaFrame(bool) {}
-inline void onBlockCompiled() {}
-inline void onCacheFlush() {}
-inline void onBlockCheckFail() {}
-inline void addIdleSkip(u32) {}
-inline void glStat(GlStat) {}
 #endif
 }

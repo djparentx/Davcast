@@ -41,7 +41,7 @@ void os_DoEvents()
 void common_linux_setup();
 
 // Find the user config directory.
-// $HOME/.config/flycast on linux
+// $HOME/.config/davcast on linux
 static std::string find_user_config_dir()
 {
 	std::string xdg_home;
@@ -57,10 +57,10 @@ static std::string find_user_config_dir()
 
 	if (!xdg_home.empty())
 	{
-		std::string fullpath = xdg_home + "/flycast/";
+		std::string fullpath = xdg_home + "/davcast/";
 		struct stat info;
 		if (flycast::stat(fullpath.c_str(), &info) != 0 || (info.st_mode & S_IFDIR) == 0)
-			// Create .config/flycast
+			// Create .config/davcast
 			flycast::mkdir(fullpath.c_str(), 0755);
 
 		return fullpath;
@@ -70,7 +70,7 @@ static std::string find_user_config_dir()
 }
 
 // Find the user data directory.
-// $HOME/.local/share/flycast on linux
+// $HOME/.local/share/davcast on linux
 static std::string find_user_data_dir()
 {
 	std::string xdg_home;
@@ -86,10 +86,10 @@ static std::string find_user_data_dir()
 
 	if (!xdg_home.empty())
 	{
-		std::string fullpath = xdg_home + "/flycast/";
+		std::string fullpath = xdg_home + "/davcast/";
 		struct stat info;
 		if (flycast::stat(fullpath.c_str(), &info) != 0 || (info.st_mode & S_IFDIR) == 0)
-			// Create .local/share/flycast
+			// Create .local/share/davcast
 			flycast::mkdir(fullpath.c_str(), 0755);
 
 		return fullpath;
@@ -116,12 +116,12 @@ static void addDirectoriesFromPath(std::vector<std::string>& dirs, const std::st
 
 // Find a file in the user and system config directories.
 // The following folders are checked in this order:
-// $HOME/.config/flycast
+// $HOME/.config/davcast
 // if XDG_CONFIG_DIRS is defined:
-//   <$XDG_CONFIG_DIRS>/flycast
+//   <$XDG_CONFIG_DIRS>/davcast
 // else
-//   /etc/flycast/
-//   /etc/xdg/flycast/
+//   /etc/davcast/
+//   /etc/xdg/davcast/
 // .
 static std::vector<std::string> find_system_config_dirs()
 {
@@ -135,12 +135,12 @@ static std::vector<std::string> find_system_config_dirs()
 		xdg_home = (std::string)nowide::getenv("HOME") + "/.config";
 	if (!xdg_home.empty())
 		// XDG config locations
-		dirs.push_back(xdg_home + "/flycast/");
+		dirs.push_back(xdg_home + "/davcast/");
 
 	if (nowide::getenv("XDG_CONFIG_DIRS") != nullptr)
 	{
 		std::string path = (std::string)nowide::getenv("XDG_CONFIG_DIRS");
-		addDirectoriesFromPath(dirs, path, "/flycast/");
+		addDirectoriesFromPath(dirs, path, "/davcast/");
 	}
 	else
 	{
@@ -148,8 +148,8 @@ static std::vector<std::string> find_system_config_dirs()
 		const std::string config_dir(FLYCAST_SYSCONFDIR);
 		dirs.push_back(config_dir);
 #endif
-		dirs.push_back("/etc/flycast/"); // This isn't part of the XDG spec, but much more common than /etc/xdg/
-		dirs.push_back("/etc/xdg/flycast/");
+		dirs.push_back("/etc/davcast/"); // This isn't part of the XDG spec, but much more common than /etc/xdg/
+		dirs.push_back("/etc/xdg/davcast/");
 	}
 	dirs.push_back("./");
 
@@ -158,12 +158,12 @@ static std::vector<std::string> find_system_config_dirs()
 
 // Find a file in the user data directories.
 // The following folders are checked in this order:
-// $HOME/.local/share/flycast
+// $HOME/.local/share/davcast
 // if XDG_DATA_DIRS is defined:
-//   <$XDG_DATA_DIRS>/flycast
+//   <$XDG_DATA_DIRS>/davcast
 // else
-//   /usr/local/share/flycast
-//   /usr/share/flycast
+//   /usr/local/share/davcast
+//   /usr/share/davcast
 // <$FLYCAST_BIOS_PATH>
 // ./
 // ./data
@@ -179,12 +179,12 @@ static std::vector<std::string> find_system_data_dirs()
 		xdg_home = (std::string)nowide::getenv("HOME") + "/.local/share";
 	if (!xdg_home.empty())
 		// XDG data locations
-		dirs.push_back(xdg_home + "/flycast/");
+		dirs.push_back(xdg_home + "/davcast/");
 
 	if (nowide::getenv("XDG_DATA_DIRS") != nullptr)
 	{
 		std::string path = (std::string)nowide::getenv("XDG_DATA_DIRS");
-		addDirectoriesFromPath(dirs, path, "/flycast/");
+		addDirectoriesFromPath(dirs, path, "/davcast/");
 	}
 	else
 	{
@@ -192,8 +192,8 @@ static std::vector<std::string> find_system_data_dirs()
 		const std::string data_dir(FLYCAST_DATADIR);
 		dirs.push_back(data_dir);
 #endif
-		dirs.push_back("/usr/local/share/flycast/");
-		dirs.push_back("/usr/share/flycast/");
+		dirs.push_back("/usr/local/share/davcast/");
+		dirs.push_back("/usr/share/davcast/");
 	}
 	if (nowide::getenv("FLYCAST_BIOS_PATH") != nullptr)
 	{

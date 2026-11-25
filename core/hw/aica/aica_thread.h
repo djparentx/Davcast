@@ -28,8 +28,8 @@ void applyDeferredSh4Ints();
 namespace thread
 {
 #ifndef LIBRETRO
-// Number of samples per batch (DAVCAST_AICA_BATCH, default 32)
-u32 batchSize();
+// Number of samples per batch
+constexpr u32 BatchSize = 128;
 // True when called from the AICA thread
 bool onAicaThread();
 // Waits until the AICA thread is idle, then applies deferred SPU interrupt changes.

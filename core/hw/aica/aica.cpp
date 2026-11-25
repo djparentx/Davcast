@@ -104,9 +104,8 @@ static int AicaUpdate(int tag, int cycles, int jitter, void *arg)
 	if (config::ThreadedSound)
 	{
 		thread::prefetchCdda();
-		const u32 samples = thread::batchSize();
-		thread::kick(samples);
-		return AICA_TICK * samples;
+		thread::kick(thread::BatchSize);
+		return AICA_TICK * thread::BatchSize;
 	}
 #endif
 	arm::run(1);

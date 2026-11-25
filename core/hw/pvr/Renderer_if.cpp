@@ -11,8 +11,6 @@
 #include "hw/sh4/sh4_sched.h"
 #include "profiler/fc_profiler.h"
 #include "network/ggpo.h"
-#include "ui/perf_counters.h"
-#include "framedump.h"
 
 #include <mutex>
 #include <deque>
@@ -108,9 +106,7 @@ public:
 				{
 					if (type == Stop)
 						return;
-					const perf::Clock::time_point waitStart = perf::Clock::now();
 					dequeueEvent.Wait();
-					perf::addEmuRenderWait(perf::elapsedMs(waitStart));
 				}
 			} while (dupe);
 			enqueueEvent.Set();
@@ -217,10 +213,7 @@ private:
 		{
 			FC_PROFILE_SCOPE_NAMED("Renderer::Process");
 			try {
-				const perf::Clock::time_point processStart = perf::Clock::now();
 				renderer->Process(taContext);
-				perf::addProcessTime(perf::elapsedMs(processStart));
-				framedump::onFrame(taContext->rend);
 			} catch (...) {
 				renderEnd.Set();
 				rend_allow_rollback();
@@ -236,10 +229,7 @@ private:
 		{
 			FC_PROFILE_SCOPE_NAMED("Renderer::Render");
 			try {
-				const perf::Clock::time_point renderStart = perf::Clock::now();
 				renderer->Render();
-				perf::addRenderTime(perf::elapsedMs(renderStart));
-				perf::onRenderedFrame();
 			} catch (...) {
 				if (!renderToScreen)
 					renderEnd.Set();
@@ -600,11 +590,7 @@ int rend_end_render(int tag, int cycles, int jitter, void *arg)
 		asic_RaiseInterrupt(holly_RENDER_DONE_vd);
 	}
 	if (pend_rend && config::ThreadedRendering)
-	{
-		const perf::Clock::time_point waitStart = perf::Clock::now();
 		renderEnd.Wait();
-		perf::addEmuRenderWait(perf::elapsedMs(waitStart));
-	}
 
 	return 0;
 }

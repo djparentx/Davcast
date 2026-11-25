@@ -26,7 +26,7 @@ struct Sh4Context;
 // Once a whole pass of the loop has been measured in the current timeslice, and the next pass
 // starts from the same register and memory state, the remaining passes that fit in the
 // timeslice are skipped: the counter is decremented and the cycles consumed as if they had run.
-// DAVCAST_IDLESKIP=0 disables it.
+// Disabled by the Dynarec.IdleSkip option.
 namespace idleskip
 {
 

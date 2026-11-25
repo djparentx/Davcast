@@ -4,7 +4,6 @@
 #include "Renderer_if.h"
 #include "serialize.h"
 #include "stdclass.h"
-#include "ui/perf_counters.h"
 
 #include <mutex>
 #include <vector>
@@ -59,27 +58,19 @@ bool QueueRender(TA_context* ctx)
 			skipFrame = true;
 		else if (config::ThreadedRendering && rqueue != nullptr
 				&& (config::AutoSkipFrame == 0 || (config::AutoSkipFrame == 1 && SH4FastEnough)))
-		{
 			// The previous render hasn't completed yet so we wait.
 			// If autoskipframe is enabled (normal level), we only do so if the CPU is running
 			// fast enough over the last frames
-			const perf::Clock::time_point waitStart = perf::Clock::now();
 			frame_finished.Wait();
-			perf::addEmuRenderWait(perf::elapsedMs(waitStart));
-		}
 	}
 
 	if (skipFrame || rqueue)
 	{
 		tactx_Recycle(ctx);
 		if (rend_is_enabled())
-		{
 			fskip++;
-			perf::onTaFrame(true);
-		}
 		return false;
 	}
-	perf::onTaFrame(false);
 	// disable net rollbacks until the render thread has processed the frame
 	rend_disable_rollback();
 	frame_finished.Reset();

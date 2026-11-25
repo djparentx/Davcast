@@ -45,6 +45,10 @@ static void gui_settings_advanced()
 		OptionSlider(T("SH4 Clock"), config::Sh4Clock, 100, 300,
 				T("Over/Underclock the main SH4 CPU. Default is 200 MHz. Other values may crash, freeze or trigger unexpected nuclear reactions."),
 				"%d MHz");
+		OptionCheckbox(T("Idle Loop Skip"), config::DynarecIdleSkip,
+				T("Skip the passes of the game's wait loops. Faster. Takes effect after restarting the game"));
+		OptionCheckbox(T("Fast Matrix Math"), config::DynarecFastMatrix,
+				T("Single precision FTRV/FIPR. Faster but less accurate. Takes effect after restarting the game"));
     }
 #ifdef GDB_SERVER
 	ImGui::Spacing();

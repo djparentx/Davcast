@@ -25,6 +25,8 @@ namespace config {
 // Dynarec
 
 Option<bool> DynarecEnabled("Dynarec.Enabled", true);
+Option<bool> DynarecIdleSkip("Dynarec.IdleSkip", true);
+Option<bool> DynarecFastMatrix("Dynarec.FastMatrix", true);
 Option<int> Sh4Clock("Sh4Clock", 200);
 
 // General
@@ -59,7 +61,7 @@ Option<bool> AutoLatency("aica.AutoLatency",
 #endif
 		);
 
-OptionString AudioBackend("backend", "auto", "audio");
+OptionString AudioBackend("backend", "alsa", "audio");
 AudioVolumeOption AudioVolume;
 Option<bool> VmuSound("VmuSound", false, "audio");
 Option<bool> ThreadedSound("aica.ThreadedSound", true);
@@ -105,14 +107,14 @@ std::array<Option<int>, 4> CrosshairColor {
 Option<int> CrosshairSize("rend.CrosshairSize", 40);
 Option<int> SkipFrame("ta.skip");
 Option<int> MaxThreads("pvr.MaxThreads", 3);
-Option<int> AutoSkipFrame("pvr.AutoSkipFrame", 0);
+Option<int> AutoSkipFrame("pvr.AutoSkipFrame", 2);
 Option<int> RenderResolution("rend.Resolution", 480);
 Option<bool> IntegerScale("rend.IntegerScale", false);
 Option<bool> LinearInterpolation("rend.LinearInterpolation", true);
-Option<bool> VSync("rend.vsync", true);
+Option<bool> VSync("rend.vsync", false);
 Option<int64_t> PixelBufferSize("rend.PixelBufferSize", 512_MB);
 Option<int> AnisotropicFiltering("rend.AnisotropicFiltering", 1);
-Option<int> TextureFiltering("rend.TextureFiltering", 0); // Default
+Option<int> TextureFiltering("rend.TextureFiltering", 1); // Force nearest-neighbor
 Option<bool> ThreadedRendering("rend.ThreadedRendering", true);
 Option<bool> DupeFrames("rend.DupeFrames", false);
 Option<int> PerPixelLayers("rend.PerPixelLayers", 32);
@@ -188,7 +190,7 @@ Option<int> GGPOChatTimeout("GGPOChatTimeout", 10, "network");
 Option<bool> NetworkOutput("NetworkOutput", false, "network");
 Option<int> MultiboardSlaves("MultiboardSlaves", 1, "network");
 Option<bool> BattleCableEnable("BattleCable", false, "network");
-Option<bool> UseDCNet("DCNet", true, "network");
+Option<bool> UseDCNet("DCNet", false, "network");
 OptionString ISPUsername("ISPUsername", "flycast1", "network");
 
 #ifdef USE_OMX
@@ -210,7 +212,7 @@ std::array<Option<MapleDeviceType>, 4> MapleMainDevices {
 };
 std::array<std::array<Option<MapleDeviceType>, 2>, 4> MapleExpansionDevices {{
 	{{Option<MapleDeviceType>("device1.1", MDT_SegaVMU, "input"),
-	Option<MapleDeviceType>("device1.2", MDT_SegaVMU, "input")}},
+	Option<MapleDeviceType>("device1.2", MDT_PurupuruPack, "input")}},
 
 	{{Option<MapleDeviceType>("device2.1", MDT_None, "input"),
 	Option<MapleDeviceType>("device2.2", MDT_None, "input")}},
@@ -235,11 +237,11 @@ std::array<std::array<Option<int>, 2>, 4> NetworkExpansionDevices{{
 	{{Option<int>("device4.1.net", 0, "input"),
 	Option<int>("device4.2.net", 0, "input")}},
 }};
-Option<bool> PerGameVmu("PerGameVmu", true, "config");
+Option<bool> PerGameVmu("PerGameVmu", false, "config");
 #ifdef _WIN32
 Option<bool, false> UseRawInput("RawInput", false, "input");
 #endif
-Option<bool> UsePhysicalVmuMemory("UsePhysicalVmuMemory", false);
+Option<bool> UsePhysicalVmuMemory("UsePhysicalVmuMemory", true);
 
 #ifdef USE_LUA
 Option<std::string, false> LuaFileName("LuaFileName", "flycast.lua");

@@ -1465,12 +1465,6 @@ static std::string getFPSNotification()
 		else
 			snprintf(text, sizeof(text), "\nGPU: %.1f%% (%.2fms)", usage, perf::getRendCpuTime());
 		message += text;
-		// TEMPORARY diagnostics, remove after optimization
-		snprintf(text, sizeof(text), "\nPresent: %.2fms avg, %.2fms max", perf::getPresentAvg(), perf::getPresentMax());
-		message += text;
-		snprintf(text, sizeof(text), "\nGPU sync waits: %.2fms/frame", perf::getSyncWaitAvg());
-		message += text;
-		message += perf::getDiagText();
 	}
 	if (!message.empty() && message[0] == '\n')
 		message.erase(0, 1);
@@ -1523,10 +1517,8 @@ void gui_draw_osd()
 }
 
 void gui_display_osd() {
-	const perf::Clock::time_point osdStart = perf::Clock::now();
 	gui_draw_osd();
 	gui_endFrame(gui_is_open());
-	perf::addOsdTime(perf::elapsedMs(osdStart));
 }
 
 void gui_display_profiler()

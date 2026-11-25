@@ -1,7 +1,6 @@
 #include "glcache.h"
 #include "gles.h"
 #include "hw/pvr/pvr_mem.h"
-#include "ui/perf_counters.h"
 
 #include <memory>
 
@@ -122,10 +121,8 @@ void TextureCacheData::UploadToGPUGl4(int width, int height, const u8 *temp_tex_
 
 void TextureCacheData::UploadToGPU(int width, int height, const u8 *temp_tex_buffer, bool mipmapped, bool mipmapsIncluded)
 {
-	const perf::Clock::time_point uploadStart = perf::Clock::now();
 	((*this).*uploadToGpu)(width, height, temp_tex_buffer, mipmapped, mipmapsIncluded);
 	glCheck();
-	perf::addTexUpload(perf::elapsedMs(uploadStart));
 }
 	
 void TextureCacheData::setUploadToGPUFlavor()
@@ -248,9 +245,7 @@ void ReadRTTBuffer()
 				&& gl.rendContext->fbClip.size.x >= (int)w
 				&& gl.rendContext->fbClip.size.y >= (int)h)
 		{
-			const perf::Clock::time_point waitStart = perf::Clock::now();
 			glReadPixels(0, 0, w, h, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, dst);
-			perf::addSyncWait(perf::elapsedMs(waitStart));
 		}
 		else
 		{
@@ -258,9 +253,8 @@ void ReadRTTBuffer()
 			tmp_buf.init(w, h);
 
 			u8 *p = (u8 *)tmp_buf.data();
-			const perf::Clock::time_point waitStart = perf::Clock::now();
 			glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, p);
-			perf::addSyncWait(perf::elapsedMs(waitStart));
+
 			WriteTextureToVRam(w, h, p, dst, gl.rendContext->fb_W_CTRL, linestride, gl.rendContext->fbClip);
 		}
 		glCheck();
@@ -290,10 +284,7 @@ BaseTextureCacheData *OpenGLRenderer::GetTexture(TSP tsp, TCW tcw, int area)
 	//update if needed
 	if (tf->NeedsUpdate())
 	{
-		const perf::Clock::time_point updateStart = perf::Clock::now();
-		const bool updated = tf->Update();
-		perf::addTexUpdate(perf::elapsedMs(updateStart));
-		if (!updated)
+		if (!tf->Update())
 			tf = nullptr;
 	}
 	else if (tf->IsCustomTextureAvailable())

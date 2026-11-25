@@ -2,8 +2,6 @@ target_sources(${PROJECT_NAME} PRIVATE
         elan.cpp
         elan.h
         elan_struct.h
-        framedump.cpp
-        framedump.h
         pvr.cpp
         pvr.h
         pvr_mem.cpp

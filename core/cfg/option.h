@@ -350,6 +350,8 @@ using OptionString = Option<std::string>;
 // Dynarec
 
 extern Option<bool> DynarecEnabled;
+extern Option<bool> DynarecIdleSkip;
+extern Option<bool> DynarecFastMatrix;
 #ifndef LIBRETRO
 extern Option<int> Sh4Clock;
 #endif
@@ -418,7 +420,7 @@ public:
 			RenderType::DirectX11
 #elif defined(USE_DX9)
 			RenderType::DirectX9
-#elif !defined(USE_OPENGL)
+#elif !defined(USE_OPENGL) || defined(USE_VULKAN)
 			RenderType::Vulkan
 #else
 			RenderType::OpenGL

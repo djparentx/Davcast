@@ -1,7 +1,6 @@
 #include "audiostream.h"
 #include "cfg/option.h"
 #include "emulator.h"
-#include "ui/perf_counters.h"
 #include "hw/aica/aica_thread.h"
 
 static void registerForEvents();
@@ -58,11 +57,7 @@ void WriteSample(s16 r, s16 l)
 	if (++writePtr == SAMPLE_COUNT)
 	{
 		if (currentBackend != nullptr)
-		{
-			const perf::Clock::time_point waitStart = perf::Clock::now();
 			currentBackend->push(Buffer, SAMPLE_COUNT, config::LimitFPS);
-			perf::addEmuAudioWait(perf::elapsedMs(waitStart));
-		}
 		writePtr = 0;
 	}
 }

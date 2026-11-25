@@ -19,17 +19,11 @@
 #include "hw/arm7/arm7.h"
 #include "hw/gdrom/gdrom_if.h"
 #include "oslib/oslib.h"
-#include "ui/perf_counters.h"
-#include <algorithm>
 #include <atomic>
 #include <condition_variable>
-#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <thread>
-#ifndef _WIN32
-#include <time.h>
-#endif
 
 namespace aica::thread
 {
@@ -49,30 +43,8 @@ static thread_local bool isAicaThread;
 static s16 cddaNext[CDDA_SIZE];
 static bool cddaNextReady;
 
-u32 batchSize()
-{
-	static const u32 size = [] {
-		const char *env = getenv("DAVCAST_AICA_BATCH");
-		int value = env != nullptr ? atoi(env) : 0;
-		if (value <= 0)
-			value = 32;
-		return (u32)std::clamp(value, 1, 512);
-	}();
-	return size;
-}
-
 bool onAicaThread() {
 	return isAicaThread;
-}
-
-static u64 threadCpuNs()
-{
-#ifndef _WIN32
-	timespec ts;
-	if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0)
-		return (u64)ts.tv_sec * 1000000000ull + (u64)ts.tv_nsec;
-#endif
-	return 0;
 }
 
 static void workerLoop()
@@ -89,7 +61,6 @@ static void workerLoop()
 		lock.unlock();
 
 		arm::run(samples);
-		perf::setAicaCpuNs(threadCpuNs());
 
 		lock.lock();
 		pendingSamples = 0;
@@ -104,12 +75,7 @@ void sync()
 		return;
 	{
 		std::unique_lock<std::mutex> lock(mutex);
-		if (busy)
-		{
-			const perf::Clock::time_point waitStart = perf::Clock::now();
-			doneCond.wait(lock, [] { return !busy; });
-			perf::addAicaWait(perf::elapsedMs(waitStart));
-		}
+		doneCond.wait(lock, [] { return !busy; });
 	}
 	if (sh4IntUpdate.exchange(false))
 		applyDeferredSh4Ints();

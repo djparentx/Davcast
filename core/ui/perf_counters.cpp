@@ -15,25 +15,17 @@
     along with DavCast.  If not, see <https://www.gnu.org/licenses/>.
 */
 #include "perf_counters.h"
-#include "types.h"
 #include "hw/sh4/sh4_sched.h"
 #include <algorithm>
 #include <atomic>
-#include <cstdio>
-#include <cstdlib>
 #ifndef _WIN32
 #include <time.h>
 #endif
 
 namespace perf
 {
+using Clock = std::chrono::steady_clock;
 static constexpr double UPDATE_INTERVAL_MS = 1000.0;
-
-// TEMPORARY diagnostics, remove after optimization
-static constexpr const char *DIAG_LOG_PATH = "/opt/davcast/davcast_diag.log";
-static constexpr const char *CPU_FREQ_PATH = "/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq";
-static constexpr const char *GPU_FREQ_PATH = "/sys/class/devfreq/ff400000.gpu/cur_freq";
-static constexpr const char *DMC_FREQ_PATH = "/sys/class/devfreq/dmc/cur_freq";
 
 // Written by the emulation thread
 static std::atomic<u64> emuCpuNs { 0 };
@@ -46,9 +38,6 @@ static Clock::time_point intervalStart;
 static Clock::time_point lastFrame;
 static u32 framesRun;
 static float minFrameAcc, avgFrameAcc, maxFrameAcc;
-static double presentAcc, presentMaxAcc;
-static u32 presentCount;
-static double syncWaitAcc;
 static u64 lastEmuCpuNs, lastRendCpuNs, lastSh4Cycles;
 static u32 lastVblankCount;
 
@@ -57,40 +46,6 @@ static float speed;
 static float emuCpuUsage, emuCpuTime;
 static float rendCpuUsage, rendCpuTime;
 static float minFrameTime, avgFrameTime, maxFrameTime;
-static float presentAvg, presentMax;
-static float syncWaitAvg;
-
-// TEMPORARY diagnostics: render thread accumulators
-static double finishAcc, processAcc, renderAcc, osdAcc, texUpdateAcc, texUploadAcc;
-static u32 texUpdateCount, renderedFrames;
-// TEMPORARY diagnostics: emulation thread accumulators
-static std::atomic<u64> emuRenderWaitNs { 0 };
-static std::atomic<u64> emuAudioWaitNs { 0 };
-static std::atomic<u32> taFrames { 0 };
-static std::atomic<u32> taSkipped { 0 };
-static std::atomic<u32> blocksCompiled { 0 };
-static std::atomic<u32> cacheFlushes { 0 };
-static std::atomic<u32> blockCheckFails { 0 };
-static std::atomic<u64> idleSkipCycles { 0 };
-static std::atomic<u64> aicaWaitNs { 0 };
-static std::atomic<u32> aicaWaits { 0 };
-static std::atomic<u64> aicaCpuNs { 0 };
-static u64 lastAicaCpuNs;
-// TEMPORARY diagnostics: GL renderer counters (render thread)
-static u32 glStatAcc[GlStatCount];
-static float glStatAvg[GlStatCount];
-// TEMPORARY diagnostics: published values
-static float fps;
-static float finishAvg, processAvg, renderAvg, osdAvg, texUpdateAvg, texUploadAvg, texUpdatesPerFrame;
-static float emuRenderWaitPct, emuAudioWaitPct;
-static u32 taFramesSec, taSkippedSec, renderedSec, compiledSec, flushesSec, checkFailsSec;
-static u32 cpuMHz, gpuMHz, dmcMHz;
-static float aicaCpuPct, aicaWaitPct;
-static u32 aicaWaitsSec;
-static float idleSkipPct;
-static FILE *diagLog;
-static bool diagLogTried;
-static Clock::time_point diagStart;
 
 static u64 threadCpuNs()
 {
@@ -100,75 +55,6 @@ static u64 threadCpuNs()
 		return (u64)ts.tv_sec * 1000000000ull + (u64)ts.tv_nsec;
 #endif
 	return 0;
-}
-
-static u64 msToNs(double ms) {
-	return (u64)(ms * 1000000.0);
-}
-
-// Reads a frequency from sysfs and converts it to MHz
-static u32 readFreqMHz(const char *path, u32 divider)
-{
-	FILE *f = fopen(path, "r");
-	if (f == nullptr)
-		return 0;
-	unsigned long long value = 0;
-	if (fscanf(f, "%llu", &value) != 1)
-		value = 0;
-	fclose(f);
-	return (u32)(value / divider);
-}
-
-bool diagFinishEnabled()
-{
-	static const bool enabled = [] {
-		const char *env = getenv("DAVCAST_DIAG_FINISH");
-		return env != nullptr && env[0] == '1';
-	}();
-	return enabled;
-}
-
-static void writeDiagLog()
-{
-	if (!diagLogTried)
-	{
-		diagLogTried = true;
-		diagLog = fopen(DIAG_LOG_PATH, "w");
-		if (diagLog != nullptr)
-		{
-			diagStart = Clock::now();
-			fprintf(diagLog, "glFinish before swap: %s\n", diagFinishEnabled() ? "ON" : "OFF");
-			fprintf(diagLog, "%7s %6s %6s %8s %8s %6s %7s %6s %7s %8s %8s %7s %7s %8s %8s %6s %5s %7s %7s %6s %6s %5s %5s %5s %5s %5s %5s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s\n",
-					"time_s", "fps", "speed%", "frm_avg", "frm_max",
-					"emu%", "emu_ms", "rend%", "rend_ms",
-					"pres_avg", "pres_max", "sync_ms", "finish",
-					"process", "render", "osd",
-					"tex_n", "tex_ms", "upld_ms",
-					"rwait%", "await%",
-					"ta_f", "skip", "rend_f",
-					"comp", "flush", "chkf", "idle%",
-					"cpuMHz", "gpuMHz", "dmcMHz",
-					"aica%", "aicaw%", "aicw/s",
-					"draws", "polys", "pskip", "prog", "texb", "texp", "texpf", "unif", "state");
-		}
-	}
-	if (diagLog == nullptr)
-		return;
-	const double t = std::chrono::duration<double>(Clock::now() - diagStart).count();
-	fprintf(diagLog, "%7.1f %6.1f %6.1f %8.2f %8.2f %6.1f %7.2f %6.1f %7.2f %8.2f %8.2f %7.2f %7.2f %8.2f %8.2f %6.2f %5.1f %7.2f %7.2f %6.1f %6.1f %5u %5u %5u %5u %5u %5u %6.1f %6u %6u %6u %6.1f %6.1f %6u %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f\n",
-			t, fps, speed, avgFrameTime, maxFrameTime,
-			emuCpuUsage, emuCpuTime, rendCpuUsage, rendCpuTime,
-			presentAvg, presentMax, syncWaitAvg, finishAvg,
-			processAvg, renderAvg, osdAvg,
-			texUpdatesPerFrame, texUpdateAvg, texUploadAvg,
-			emuRenderWaitPct, emuAudioWaitPct,
-			taFramesSec, taSkippedSec, renderedSec,
-			compiledSec, flushesSec, checkFailsSec, idleSkipPct,
-			cpuMHz, gpuMHz, dmcMHz,
-			aicaCpuPct, aicaWaitPct, aicaWaitsSec,
-			glStatAvg[GlDraw], glStatAvg[GlPoly], glStatAvg[GlPolySkip], glStatAvg[GlProgram], glStatAvg[GlTexBind],
-			glStatAvg[GlTexParam], glStatAvg[GlTexParamF], glStatAvg[GlUniform], glStatAvg[GlState]);
-	fflush(diagLog);
 }
 
 void onVblank()
@@ -184,18 +70,10 @@ static void resetBaseline(Clock::time_point now)
 	lastFrame = now;
 	framesRun = 0;
 	minFrameAcc = avgFrameAcc = maxFrameAcc = 0.f;
-	presentAcc = presentMaxAcc = 0.0;
-	presentCount = 0;
-	syncWaitAcc = 0.0;
 	lastEmuCpuNs = emuCpuNs.load(std::memory_order_relaxed);
 	lastSh4Cycles = sh4Cycles.load(std::memory_order_relaxed);
 	lastVblankCount = vblankCount.load(std::memory_order_relaxed);
 	lastRendCpuNs = threadCpuNs();
-
-	finishAcc = processAcc = renderAcc = osdAcc = texUpdateAcc = texUploadAcc = 0.0;
-	texUpdateCount = renderedFrames = 0;
-	for (u32& acc : glStatAcc)
-		acc = 0;
 }
 
 void onFrame()
@@ -218,17 +96,24 @@ void onFrame()
 	if (intervalMs < UPDATE_INTERVAL_MS)
 		return;
 
+	const u64 cycles = sh4Cycles.load(std::memory_order_relaxed);
+	const u64 emuNs = emuCpuNs.load(std::memory_order_relaxed);
+	// Reset, state load or new emulation thread: the counters went backwards. Start a new interval.
+	if (cycles < lastSh4Cycles || emuNs < lastEmuCpuNs)
+	{
+		resetBaseline(now);
+		return;
+	}
+
 	const float framesRunf = (float)std::max(framesRun, 1u);
 	minFrameTime = minFrameAcc;
 	avgFrameTime = avgFrameAcc / framesRunf;
 	maxFrameTime = maxFrameAcc;
 
 	// Emulation speed: emulated SH4 cycles vs real SH4 clock over the interval
-	const u64 cycles = sh4Cycles.load(std::memory_order_relaxed);
 	speed = (float)((double)(cycles - lastSh4Cycles) / ((double)SH4_MAIN_CLOCK * intervalMs / 1000.0) * 100.0);
 
 	// Emulation thread CPU usage
-	const u64 emuNs = emuCpuNs.load(std::memory_order_relaxed);
 	const u32 vblanks = vblankCount.load(std::memory_order_relaxed);
 	const u32 vblanksRun = std::max(vblanks - lastVblankCount, 1u);
 	const double emuDeltaMs = (double)(emuNs - lastEmuCpuNs) / 1000000.0;
@@ -241,123 +126,7 @@ void onFrame()
 	rendCpuUsage = (float)(rendDeltaMs / intervalMs * 100.0);
 	rendCpuTime = (float)(rendDeltaMs / framesRunf);
 
-	presentAvg = (float)(presentAcc / std::max(presentCount, 1u));
-	presentMax = (float)presentMaxAcc;
-	syncWaitAvg = (float)(syncWaitAcc / framesRunf);
-
-	// TEMPORARY diagnostics
-	const double intervalSec = intervalMs / 1000.0;
-	fps = (float)(framesRun / intervalSec);
-	finishAvg = (float)(finishAcc / framesRunf);
-	processAvg = (float)(processAcc / framesRunf);
-	renderAvg = (float)(renderAcc / framesRunf);
-	osdAvg = (float)(osdAcc / framesRunf);
-	texUpdateAvg = (float)(texUpdateAcc / framesRunf);
-	texUploadAvg = (float)(texUploadAcc / framesRunf);
-	texUpdatesPerFrame = (float)texUpdateCount / framesRunf;
-	emuRenderWaitPct = (float)((double)emuRenderWaitNs.exchange(0, std::memory_order_relaxed) / 1000000.0 / intervalMs * 100.0);
-	emuAudioWaitPct = (float)((double)emuAudioWaitNs.exchange(0, std::memory_order_relaxed) / 1000000.0 / intervalMs * 100.0);
-	taFramesSec = (u32)(taFrames.exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
-	taSkippedSec = (u32)(taSkipped.exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
-	renderedSec = (u32)(renderedFrames / intervalSec + 0.5);
-	const float renderedFramesf = (float)std::max(renderedFrames, 1u);
-	for (int i = 0; i < GlStatCount; i++)
-		glStatAvg[i] = (float)glStatAcc[i] / renderedFramesf;
-
-	compiledSec = (u32)(blocksCompiled.exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
-	flushesSec = (u32)(cacheFlushes.exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
-	checkFailsSec = (u32)(blockCheckFails.exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
-	// sh4 cycles are counted at 200 MHz whatever the Sh4Clock setting
-	idleSkipPct = (float)(idleSkipCycles.exchange(0, std::memory_order_relaxed) / (200e6 * intervalSec) * 100.0);
-	aicaWaitPct = (float)((double)aicaWaitNs.exchange(0, std::memory_order_relaxed) / 1000000.0 / intervalMs * 100.0);
-	aicaWaitsSec = (u32)(aicaWaits.exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
-	const u64 aicaNs = aicaCpuNs.load(std::memory_order_relaxed);
-	aicaCpuPct = aicaNs >= lastAicaCpuNs ? (float)((double)(aicaNs - lastAicaCpuNs) / 1000000.0 / intervalMs * 100.0) : 0.f;
-	lastAicaCpuNs = aicaNs;
-	cpuMHz = readFreqMHz(CPU_FREQ_PATH, 1000);
-	gpuMHz = readFreqMHz(GPU_FREQ_PATH, 1000000);
-	dmcMHz = readFreqMHz(DMC_FREQ_PATH, 1000000);
-	writeDiagLog();
-
 	resetBaseline(now);
-}
-
-void addPresentTime(double ms)
-{
-	presentAcc += ms;
-	presentMaxAcc = std::max(presentMaxAcc, ms);
-	presentCount++;
-}
-
-void addSyncWait(double ms)
-{
-	syncWaitAcc += ms;
-}
-
-// TEMPORARY diagnostics: render thread
-void addFinishTime(double ms) { finishAcc += ms; }
-void addProcessTime(double ms) { processAcc += ms; }
-void addRenderTime(double ms) { renderAcc += ms; }
-void addOsdTime(double ms) { osdAcc += ms; }
-void addTexUpdate(double ms)
-{
-	texUpdateAcc += ms;
-	texUpdateCount++;
-}
-void addTexUpload(double ms) { texUploadAcc += ms; }
-void onRenderedFrame() { renderedFrames++; }
-
-// TEMPORARY diagnostics: emulation thread
-void addEmuRenderWait(double ms) { emuRenderWaitNs.fetch_add(msToNs(ms), std::memory_order_relaxed); }
-void addEmuAudioWait(double ms) { emuAudioWaitNs.fetch_add(msToNs(ms), std::memory_order_relaxed); }
-void onTaFrame(bool skipped)
-{
-	taFrames.fetch_add(1, std::memory_order_relaxed);
-	if (skipped)
-		taSkipped.fetch_add(1, std::memory_order_relaxed);
-}
-void onBlockCompiled() { blocksCompiled.fetch_add(1, std::memory_order_relaxed); }
-void onCacheFlush() { cacheFlushes.fetch_add(1, std::memory_order_relaxed); }
-void onBlockCheckFail() { blockCheckFails.fetch_add(1, std::memory_order_relaxed); }
-void addIdleSkip(u32 cycles) { idleSkipCycles.fetch_add(cycles, std::memory_order_relaxed); }
-
-// TEMPORARY diagnostics: threaded sound
-void addAicaWait(double ms)
-{
-	aicaWaitNs.fetch_add(msToNs(ms), std::memory_order_relaxed);
-	aicaWaits.fetch_add(1, std::memory_order_relaxed);
-}
-void setAicaCpuNs(u64 ns) { aicaCpuNs.store(ns, std::memory_order_relaxed); }
-
-// TEMPORARY diagnostics: GL renderer
-void glStat(GlStat stat) { glStatAcc[stat]++; }
-
-std::string getDiagText()
-{
-	char text[800];
-	snprintf(text, sizeof(text),
-			"\nFinish: %.2fms%s"
-			"\nProcess: %.2fms  Render: %.2fms  OSD: %.2fms"
-			"\nTex: %.1f/frame  %.2fms  upload %.2fms"
-			"\nEmu waits: render %.1f%%  audio %.1f%%"
-			"\nFrames/s: TA %u  skip %u  rend %u"
-			"\nDynarec/s: comp %u  flush %u  chkfail %u  idle %.1f%%"
-			"\nMHz: CPU %u  GPU %u  DMC %u"
-			"\nAICA: thread %.1f%%  wait %.1f%%  %u/s"
-			"\nGL/frame: draw %.0f  poly %.0f  skip %.0f"
-			"\nGL/frame: prog %.0f  tex %.0f  texp %.0f  texpf %.0f  unif %.0f  state %.0f",
-			finishAvg, diagFinishEnabled() ? "" : " (off)",
-			processAvg, renderAvg, osdAvg,
-			texUpdatesPerFrame, texUpdateAvg, texUploadAvg,
-			emuRenderWaitPct, emuAudioWaitPct,
-			taFramesSec, taSkippedSec, renderedSec,
-			compiledSec, flushesSec, checkFailsSec, idleSkipPct,
-			cpuMHz, gpuMHz, dmcMHz,
-			aicaCpuPct, aicaWaitPct, aicaWaitsSec,
-			glStatAvg[GlDraw], glStatAvg[GlPoly], glStatAvg[GlPolySkip],
-			glStatAvg[GlProgram], glStatAvg[GlTexBind], glStatAvg[GlTexParam], glStatAvg[GlTexParamF],
-			glStatAvg[GlUniform], glStatAvg[GlState]);
-	return text;
 }
 
 float getSpeed() { return speed; }
@@ -368,7 +137,4 @@ float getRendCpuTime() { return rendCpuTime; }
 float getMinFrameTime() { return minFrameTime; }
 float getAvgFrameTime() { return avgFrameTime; }
 float getMaxFrameTime() { return maxFrameTime; }
-float getPresentAvg() { return presentAvg; }
-float getPresentMax() { return presentMax; }
-float getSyncWaitAvg() { return syncWaitAvg; }
 }
