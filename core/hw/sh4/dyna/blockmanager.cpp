@@ -15,6 +15,7 @@
 #include "hw/sh4/sh4_opcode_list.h"
 #include "hw/sh4/sh4_sched.h"
 #include "hw/sh4/modules/mmu.h"
+#include "hw/sh4/modules/mmu_stats.h"
 #include "oslib/virtmem.h"
 
 #if defined(__unix__) && defined(DYNA_OPROF)
@@ -54,10 +55,15 @@ static DynarecCodeEntryPtr DYNACALL bm_GetCode(u32 addr)
 
 // addr must be a virtual address
 // This returns an executable address
+#ifndef LIBRETRO
+MmuStats mmuStats;	// TEMPORARY diagnostics
+#endif
+
 DynarecCodeEntryPtr DYNACALL bm_GetCodeByVAddr(u32 addr)
 {
 	if (!mmu_enabled())
 		return bm_GetCode(addr);
+	MMU_STAT(bmv);
 
 	if (addr & 1)
 	{

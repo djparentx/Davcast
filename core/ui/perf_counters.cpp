@@ -17,6 +17,7 @@
 #include "perf_counters.h"
 #include "types.h"
 #include "hw/sh4/sh4_sched.h"
+#include "hw/sh4/modules/mmu_stats.h"
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -88,6 +89,10 @@ static u32 cpuMHz, gpuMHz, dmcMHz;
 static float aicaCpuPct, aicaWaitPct;
 static u32 aicaWaitsSec;
 static float idleSkipPct;
+// TEMPORARY diagnostics: MMU translation counters, per second
+static MmuStats lastMmuStats;
+static u32 mmuBmvSec, mmuItrSec, mmuDtrSec, mmuSqSec, mmuH4kSec, mmuH64kSec, mmuH1mSec, mmuMissSec, mmuWinceSec;
+static float mmuLruPct, mmuChainAvg;
 static FILE *diagLog;
 static bool diagLogTried;
 static Clock::time_point diagStart;
@@ -138,7 +143,7 @@ static void writeDiagLog()
 		{
 			diagStart = Clock::now();
 			fprintf(diagLog, "glFinish before swap: %s\n", diagFinishEnabled() ? "ON" : "OFF");
-			fprintf(diagLog, "%7s %6s %6s %8s %8s %6s %7s %6s %7s %8s %8s %7s %7s %8s %8s %6s %5s %7s %7s %6s %6s %5s %5s %5s %5s %5s %5s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s\n",
+			fprintf(diagLog, "%7s %6s %6s %8s %8s %6s %7s %6s %7s %8s %8s %7s %7s %8s %8s %6s %5s %7s %7s %6s %6s %5s %5s %5s %5s %5s %5s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %8s %8s %8s %7s %6s %8s %7s %7s %6s %7s %7s\n",
 					"time_s", "fps", "speed%", "frm_avg", "frm_max",
 					"emu%", "emu_ms", "rend%", "rend_ms",
 					"pres_avg", "pres_max", "sync_ms", "finish",
@@ -149,13 +154,14 @@ static void writeDiagLog()
 					"comp", "flush", "chkf", "idle%",
 					"cpuMHz", "gpuMHz", "dmcMHz",
 					"aica%", "aicaw%", "aicw/s",
-					"draws", "polys", "pskip", "prog", "texb", "texp", "texpf", "unif", "state");
+					"draws", "polys", "pskip", "prog", "texb", "texp", "texpf", "unif", "state",
+					"bmv/s", "itr/s", "dtr/s", "sq/s", "lru%", "h4k/s", "h64k/s", "h1m/s", "chain", "miss/s", "wince/s");
 		}
 	}
 	if (diagLog == nullptr)
 		return;
 	const double t = std::chrono::duration<double>(Clock::now() - diagStart).count();
-	fprintf(diagLog, "%7.1f %6.1f %6.1f %8.2f %8.2f %6.1f %7.2f %6.1f %7.2f %8.2f %8.2f %7.2f %7.2f %8.2f %8.2f %6.2f %5.1f %7.2f %7.2f %6.1f %6.1f %5u %5u %5u %5u %5u %5u %6.1f %6u %6u %6u %6.1f %6.1f %6u %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f\n",
+	fprintf(diagLog, "%7.1f %6.1f %6.1f %8.2f %8.2f %6.1f %7.2f %6.1f %7.2f %8.2f %8.2f %7.2f %7.2f %8.2f %8.2f %6.2f %5.1f %7.2f %7.2f %6.1f %6.1f %5u %5u %5u %5u %5u %5u %6.1f %6u %6u %6u %6.1f %6.1f %6u %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %8u %8u %8u %7u %6.1f %8u %7u %7u %6.2f %7u %7u\n",
 			t, fps, speed, avgFrameTime, maxFrameTime,
 			emuCpuUsage, emuCpuTime, rendCpuUsage, rendCpuTime,
 			presentAvg, presentMax, syncWaitAvg, finishAvg,
@@ -167,7 +173,9 @@ static void writeDiagLog()
 			cpuMHz, gpuMHz, dmcMHz,
 			aicaCpuPct, aicaWaitPct, aicaWaitsSec,
 			glStatAvg[GlDraw], glStatAvg[GlPoly], glStatAvg[GlPolySkip], glStatAvg[GlProgram], glStatAvg[GlTexBind],
-			glStatAvg[GlTexParam], glStatAvg[GlTexParamF], glStatAvg[GlUniform], glStatAvg[GlState]);
+			glStatAvg[GlTexParam], glStatAvg[GlTexParamF], glStatAvg[GlUniform], glStatAvg[GlState],
+			mmuBmvSec, mmuItrSec, mmuDtrSec, mmuSqSec, mmuLruPct, mmuH4kSec, mmuH64kSec, mmuH1mSec,
+			mmuChainAvg, mmuMissSec, mmuWinceSec);
 	fflush(diagLog);
 }
 
@@ -283,6 +291,26 @@ void onFrame()
 	cpuMHz = readFreqMHz(CPU_FREQ_PATH, 1000);
 	gpuMHz = readFreqMHz(GPU_FREQ_PATH, 1000000);
 	dmcMHz = readFreqMHz(DMC_FREQ_PATH, 1000000);
+	{
+		const MmuStats cur = mmuStats;	// racy copy of emu thread counters, fine for diagnostics
+		auto rate = [&](u64 now, u64 prev) { return (u32)((now >= prev ? now - prev : 0) / intervalSec + 0.5); };
+		auto delta = [](u64 now, u64 prev) { return now >= prev ? (double)(now - prev) : 0.0; };
+		mmuBmvSec = rate(cur.bmv, lastMmuStats.bmv);
+		mmuItrSec = rate(cur.itr, lastMmuStats.itr);
+		mmuDtrSec = rate(cur.dtr, lastMmuStats.dtr);
+		mmuSqSec = rate(cur.sq, lastMmuStats.sq);
+		mmuH4kSec = rate(cur.h4k, lastMmuStats.h4k);
+		mmuH64kSec = rate(cur.h64k, lastMmuStats.h64k);
+		mmuH1mSec = rate(cur.h1m, lastMmuStats.h1m);
+		mmuMissSec = rate(cur.miss, lastMmuStats.miss);
+		mmuWinceSec = rate(cur.wince, lastMmuStats.wince);
+		const double hit = delta(cur.lruHit, lastMmuStats.lruHit);
+		const double miss = delta(cur.lruMiss, lastMmuStats.lruMiss);
+		mmuLruPct = hit + miss > 0 ? (float)(hit / (hit + miss) * 100.0) : 0.f;
+		const double calls = delta(cur.hashCalls, lastMmuStats.hashCalls);
+		mmuChainAvg = calls > 0 ? (float)(delta(cur.chain, lastMmuStats.chain) / calls) : 0.f;
+		lastMmuStats = cur;
+	}
 	writeDiagLog();
 
 	resetBaseline(now);

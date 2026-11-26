@@ -17,6 +17,7 @@
     along with reicast.  If not, see <https://www.gnu.org/licenses/>.
  */
 #include "mmu.h"
+#include "mmu_stats.h"
 #include "hw/sh4/sh4_if.h"
 #include "hw/sh4/sh4_core.h"
 #include "types.h"
@@ -81,9 +82,11 @@ bool find_entry_by_page_size(u32 address, const TLB_Entry **ret_entry)
 			size == 3 ? 10 : 0;
 	u32 vpn = (address >> (10 + shift)) << shift;
 	u16 bucket = bucket_index(vpn << 10, size, CCN_PTEH.ASID);
+	MMU_STAT(hashCalls);
 	TLB_LinkedEntry *pEntry = entry_buckets[bucket];
 	while (pEntry != NULL)
 	{
+		MMU_STAT(chain);
 		if (pEntry->entry.Address.VPN == vpn && (size >> 1) == pEntry->entry.Data.SZ1 && (size & 1) == pEntry->entry.Data.SZ0)
 		{
 			if (pEntry->entry.Data.SH == 1 || pEntry->entry.Address.ASID == CCN_PTEH.ASID)
@@ -102,13 +105,22 @@ static bool find_entry(u32 address, const TLB_Entry **ret_entry)
 {
 	// 4k
 	if (find_entry_by_page_size<1>(address, ret_entry))
+	{
+		MMU_STAT(h4k);
 		return true;
+	}
 	// 64k
 	if (find_entry_by_page_size<2>(address, ret_entry))
+	{
+		MMU_STAT(h64k);
 		return true;
+	}
 	// 1m
 	if (find_entry_by_page_size<3>(address, ret_entry))
+	{
+		MMU_STAT(h1m);
 		return true;
+	}
 	return false;
 }
 
@@ -230,9 +242,11 @@ MmuError mmu_full_lookup(u32 va, const TLB_Entry** tlb_entry_ret, u32& rv)
 			if (tlb_entry_ret != nullptr)
 				*tlb_entry_ret = lru_entry;
 
+			MMU_STAT(lruHit);
 			return MmuError::NONE;
 		}
 	}
+	MMU_STAT(lruMiss);
 	const TLB_Entry *localEntry;
 	if (tlb_entry_ret == nullptr)
 		tlb_entry_ret = &localEntry;
@@ -253,6 +267,7 @@ MmuError mmu_full_lookup(u32 va, const TLB_Entry** tlb_entry_ret, u32& rv)
 	TLB_Entry& entry = UTLB[CCN_MMUCR.URC];
 	if (wince_resolve_address(va, entry))
 	{
+		MMU_STAT(wince);
 		CCN_PTEL.reg_data = entry.Data.reg_data;
 		CCN_PTEA.reg_data = entry.Assistance.reg_data;
 		CCN_PTEH.reg_data = entry.Address.reg_data;
@@ -274,12 +289,14 @@ MmuError mmu_full_lookup(u32 va, const TLB_Entry** tlb_entry_ret, u32& rv)
 	}
 #endif
 
+	MMU_STAT(miss);
 	return MmuError::TLB_MISS;
 }
 
 template<u32 translation_type>
 MmuError mmu_full_SQ(u32 va, u32& rv)
 {
+	MMU_STAT(sq);
 	MmuError lookup = mmu_full_lookup(va, nullptr, rv);
 
 	if (lookup != MmuError::NONE)
@@ -308,6 +325,7 @@ MmuError mmu_data_translation(u32 va, u32& rv)
 		return MmuError::NONE;
 	}
 
+	MMU_STAT(dtr);
 	MmuError lookup = mmu_full_lookup(va, nullptr, rv);
 	if (lookup == MmuError::NONE && (rv & 0x1C000000) == 0x1C000000)
 		// map 1C000000-1FFFFFFF to P4 memory-mapped registers

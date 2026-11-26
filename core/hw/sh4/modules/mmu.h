@@ -2,6 +2,7 @@
 #include "types.h"
 #include "hw/sh4/sh4_mmr.h"
 #include "hw/sh4/dyna/ngen.h"
+#include "hw/sh4/modules/mmu_stats.h"
 
 //Translation Types
 //Opcode read
@@ -82,6 +83,7 @@ static inline MmuError mmu_instruction_translation(u32 va, u32& rv)
 		return MmuError::NONE;
 	}
 
+	MMU_STAT(itr);
 	return mmu_full_lookup(va, nullptr, rv);
 }
 #else
