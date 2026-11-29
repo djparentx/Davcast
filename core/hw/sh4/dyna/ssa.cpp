@@ -602,6 +602,14 @@ void SSAOptimizer::DeadCodeRemovalPass()
 			memset(last_versions, -1, sizeof(last_versions));
 			continue;
 		}
+		if (op.op == shop_sexit)
+		{
+			// DavCast: superblock side exit: all register values must be in the context when leaving
+			memset(last_versions, -1, sizeof(last_versions));
+			if (op.rs1.is_reg())
+				uses.insert(RegValue(op.rs1));
+			continue;
+		}
 		if (op.op == shop_pref)
 		{
 			if (op.rs1.is_imm() && (op.rs1.imm_value() & 0xFC000000) != 0xE0000000)

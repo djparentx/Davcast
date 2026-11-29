@@ -418,6 +418,9 @@ private:
 			// TODO we could look at the ifb op to optimize what to flush
 			if (op->op == shop_ifb || (mmu_enabled() && (op->op == shop_readm || op->op == shop_writem || op->op == shop_pref)))
 				return true;
+			// DavCast: superblock side exit: the value must be in the context when leaving
+			if (op->op == shop_sexit)
+				return true;
 			if (op->op == shop_sync_sr && (/*reg == reg_sr_T ||*/ reg == reg_sr_status || (reg >= reg_r0 && reg <= reg_r7)
 					|| (reg >= reg_r0_Bank && reg <= reg_r7_Bank)))
 				return true;

@@ -95,6 +95,66 @@ static void dec_End(u32 dst, BlockEndType flags, bool delaySlot)
 		verify(state.JumpAddr != NullAddress);
 }
 
+// DavCast: superblocks. A conditional branch doesn't end the block: the taken path becomes a side exit
+// (shop_sexit) and decoding continues on the fall-through path. arm64 dynarec only, not with the mmu.
+// DAVCAST_SUPERBLOCK=0 disables it.
+static bool superblocks()
+{
+#if HOST_CPU == CPU_ARM64
+	static const bool value = [] {
+		const char *env = getenv("DAVCAST_SUPERBLOCK");
+		return env == nullptr || env[0] != '0';
+	}();
+	return value;
+#else
+	return false;
+#endif
+}
+static constexpr int MaxSideExits = 8;
+static int sideExits;
+static bool pendingSideExit;
+static u32 pendingSideExitTarget;
+static u32 pendingSideExitCond;
+
+static void emitSideExit(Sh4RegType condReg, u32 target, u32 cond)
+{
+	Emit(shop_sexit, shil_param(), mk_reg(condReg), mk_imm(target), 0, mk_imm((blk->guest_cycles << 1) | cond));
+	sideExits++;
+}
+
+// Past a side exit: false if decoding the instruction at pc could raise an exception at compile time
+static bool dec_superblockSafe(u32 pc)
+{
+	const u32 op = IReadMem16(pc);
+	if (!blk->has_fpu_op && OpDesc[op]->IsFloatingPoint() && Sh4cntx.sr.FD == 1)
+		return false;
+	if (OpDesc[op]->SetPC() && (OpDesc[op]->type & Delayslot) && OpDesc[IReadMem16(pc + 2)]->SetPC())
+		return false;
+	return true;
+}
+
+// Returns true if the conditional branch is turned into a side exit (decoding continues)
+static bool dec_sideExit(u32 target, u32 cond, bool delaySlot)
+{
+	if (!superblocks() || mmu_enabled() || sideExits >= MaxSideExits || target == NullAddress
+			|| blk->oplist.size() >= BLOCK_MAX_SH_OPS_SOFT / 2)
+		return false;
+	if (!delaySlot)
+	{
+		emitSideExit(reg_sr_T, target, cond);
+	}
+	else
+	{
+		// the side exit is emitted after the delay slot instruction, the condition was saved in pc_dyn
+		pendingSideExit = true;
+		pendingSideExitTarget = target;
+		pendingSideExitCond = cond;
+		state.NextOp = NDO_Delayslot;
+		state.DelayOp = NDO_NextOp;
+	}
+	return true;
+}
+
 static u32 dec_jump_simm8(u32 op)
 {
 	return state.cpu.rpc + GetSImm8(op)*2 + 4;
@@ -117,25 +177,41 @@ static void dec_write_sr(shil_param src)
 //bf <bdisp8>
 sh4dec(i1000_1011_iiii_iiii)
 {
+	if (dec_sideExit(dec_jump_simm8(op), 0, false))
+		return;
 	dec_End(dec_jump_simm8(op),BET_Cond_0,false);
 }
 //bf.s <bdisp8>
 sh4dec(i1000_1111_iiii_iiii)
 {
+	const bool had_jcond = blk->has_jcond;
 	blk->has_jcond=true;
 	Emit(shop_jcond,reg_pc_dyn,reg_sr_T);
+	if (dec_sideExit(dec_jump_simm8(op), 0, true))
+	{
+		blk->has_jcond = had_jcond;
+		return;
+	}
 	dec_End(dec_jump_simm8(op),BET_Cond_0,true);
 }
 //bt <bdisp8>
 sh4dec(i1000_1001_iiii_iiii)
 {
+	if (dec_sideExit(dec_jump_simm8(op), 1, false))
+		return;
 	dec_End(dec_jump_simm8(op),BET_Cond_1,false);
 }
 //bt.s <bdisp8>
 sh4dec(i1000_1101_iiii_iiii)
 {
+	const bool had_jcond = blk->has_jcond;
 	blk->has_jcond=true;
 	Emit(shop_jcond,reg_pc_dyn,reg_sr_T);
+	if (dec_sideExit(dec_jump_simm8(op), 1, true))
+	{
+		blk->has_jcond = had_jcond;
+		return;
+	}
 	dec_End(dec_jump_simm8(op),BET_Cond_1,true);
 }
 //bra <bdisp12>
@@ -944,6 +1020,9 @@ static void state_Setup(u32 rpc,fpscr_t fpu_cfg)
 	state.info.has_readm=false;
 	state.info.has_writem=false;
 	state.info.has_fpu=false;
+
+	sideExits = 0;
+	pendingSideExit = false;
 }
 
 void dec_updateBlockCycles(RuntimeBlockInfo *block, u16 op)
@@ -974,6 +1053,12 @@ bool dec_DecodeBlock(RuntimeBlockInfo* rbi,u32 max_cycles)
 				if ((blk->oplist.size() >= BLOCK_MAX_SH_OPS_SOFT || blk->guest_cycles >= max_cycles || state.cpu.rpc >= max_pc)
 						&& !state.cpu.is_delayslot)
 				{
+					dec_End(state.cpu.rpc,BET_StaticJump,false);
+				}
+				else if (sideExits > 0 && !state.cpu.is_delayslot && !dec_superblockSafe(state.cpu.rpc))
+				{
+					// DavCast: past a side exit, don't decode what could raise an exception or abort at
+					// compile time (the fall-through path may never be executed): end the block here
 					dec_End(state.cpu.rpc,BET_StaticJump,false);
 				}
 				else
@@ -1018,6 +1103,13 @@ bool dec_DecodeBlock(RuntimeBlockInfo* rbi,u32 max_cycles)
 						OpDesc[op]->rec_oph(op);
 					}
 					state.cpu.rpc+=2;
+					if (pendingSideExit && state.cpu.is_delayslot)
+					{
+						// DavCast: delayed conditional branch turned into a side exit, after its delay slot
+						pendingSideExit = false;
+						state.cpu.is_delayslot = false;
+						emitSideExit(reg_pc_dyn, pendingSideExitTarget, pendingSideExitCond);
+					}
 				}
 			}
 			break;

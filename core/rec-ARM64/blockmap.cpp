@@ -80,7 +80,7 @@ static bool isNative(shilop op)
 	case shop_ext_s16: case shop_ext_s8: case shop_fabs: case shop_fadd: case shop_fdiv: case shop_fipr:
 	case shop_fmac: case shop_fmul: case shop_fneg: case shop_frswap: case shop_fsca: case shop_fseteq:
 	case shop_fsetgt: case shop_fsqrt: case shop_fsrra: case shop_fsub: case shop_ftrv: case shop_ifb:
-	case shop_jcond: case shop_jdyn: case shop_mov32: case shop_mov64: case shop_mul_i32: case shop_mul_s16:
+	case shop_jcond: case shop_jdyn: case shop_sexit: case shop_mov32: case shop_mov64: case shop_mul_i32: case shop_mul_s16:
 	case shop_mul_s64: case shop_mul_u16: case shop_mul_u64: case shop_neg: case shop_negc: case shop_not:
 	case shop_or: case shop_pref: case shop_readm: case shop_rocl: case shop_rocr: case shop_ror:
 	case shop_sar: case shop_sbc: case shop_setab: case shop_setae: case shop_seteq: case shop_setge:

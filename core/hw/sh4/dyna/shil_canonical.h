@@ -190,6 +190,12 @@ shil_opc(jcond)
 shil_recimp()
 shil_opc_end()
 
+// DavCast: superblock side exit (arm64 only). rs1: condition (sr.T or pc_dyn), rs2: target address,
+// rs3: (cycles of the block up to here << 1) | condition value. Leaves the block if rs1 == condition value.
+shil_opc(sexit)
+shil_recimp()
+shil_opc_end()
+
 //shop_ifb
 shil_opc(ifb)
 shil_recimp()

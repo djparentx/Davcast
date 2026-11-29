@@ -229,6 +229,7 @@ static PollInfo pollInfo(const RuntimeBlockInfo *block)
 		case shop_setae:
 		case shop_setab:
 		case shop_jcond:
+		case shop_sexit:
 			break;
 		default:
 			return info;
@@ -254,13 +255,18 @@ static bool disjoint(const std::set<u32>& a, const std::set<u32>& b)
 	return true;
 }
 
-static u8 idleSpinEdges(const RuntimeBlockInfo *block)
+static bool idleSpinEnabled()
 {
 	static const bool enabled = [] {
 		const char *env = getenv("DAVCAST_IDLESKIP2");
 		return env == nullptr || env[0] != '0';
 	}();
-	if (!enabled || mmu_enabled())
+	return enabled;
+}
+
+static u8 idleSpinEdges(const RuntimeBlockInfo *block)
+{
+	if (!idleSpinEnabled() || mmu_enabled())
 		return 0;
 	if (block->BlockType != BET_Cond_0 && block->BlockType != BET_Cond_1)
 		return 0;
@@ -481,6 +487,8 @@ public:
 		this->block = block;
 		ocrBlock = !mmu_enabled() && (ocrInline() || sqInline());
 		block->idleSpin = idleSpinEdges(block);
+		// DavCast: superblock polling loop: side exit back to the block start
+		pureBlock = idleSpinEnabled() && !mmu_enabled() && pollInfo(block).pure;
 		if (block->idleSpin)
 			INFO_LOG(DYNAREC, "Idle spin loop at %08x edges %d", block->vaddr, block->idleSpin);
 		CheckBlock(force_checks, block);
@@ -564,6 +572,10 @@ public:
 					GenCallRuntime(interpreter_fallback);
 				}
 
+				break;
+
+			case shop_sexit:
+				GenSideExit(op);
 				break;
 
 			case shop_jcond:
@@ -2530,6 +2542,69 @@ private:
 			memOpSites[GetCursorAddress<uintptr_t>()] = ((u64)block->vaddr << 16) | curOpIndex;
 	}
 
+	// DavCast: superblock side exit. Register values are already in the context (written back after
+	// their definition, see NeedsWriteBack). Gives back the cycles of the rest of the block and jumps
+	// to the target block through the block table (side exits are taken rarely).
+	void GenSideExit(const shil_opcode& op)
+	{
+		const u32 cond = op.rs3._imm & 1;
+		const u32 prefix = op.rs3._imm >> 1;
+		const u32 target = op.rs2._imm;
+		const u32 scaledPrefix = std::max(1U, (u32)std::round(prefix * 200.f / std::max(1.f, (float)config::Sh4Clock)));
+		const u32 refund = block->guest_cycles > scaledPrefix ? block->guest_cycles - scaledPrefix : 0;
+
+		Label stay;
+		if (op.rs1.is_imm())
+		{
+			if ((op.rs1._imm & 1) != cond)
+				return;		// never taken
+		}
+		else
+		{
+			Register condReg = w11;
+			if (regalloc.IsAllocg(op.rs1))
+				condReg = regalloc.MapRegister(op.rs1);
+			else
+				shil_param_to_host_reg(op.rs1, w11);
+			Cmp(condReg, cond);
+			B(&stay, ne);
+		}
+		const bool spin = pureBlock && target == block->vaddr;
+		if (refund != 0 && !spin)
+		{
+			if (ccInReg)
+			{
+				Add(w18, w18, refund);
+			}
+			else
+			{
+				Ldr(w11, sh4_context_mem_operand(&sh4ctx.cycle_counter));
+				Add(w11, w11, refund);
+				Str(w11, sh4_context_mem_operand(&sh4ctx.cycle_counter));
+			}
+		}
+		if (spin)
+			// polling loop: consume the rest of the timeslice
+			GenIdleClamp();
+		Mov(w29, target);
+		Str(w29, sh4_context_mem_operand(&sh4ctx.pc));
+		if (!mmu_enabled() && sh4ctx.CpuRunning)
+		{
+			Sub(x2, x28, offsetof(Sh4RCB, cntx));
+			if (RAM_SIZE == 32_MB)
+				Ubfx(w1, w29, 1, 24);
+			else
+				Ubfx(w1, w29, 1, 23);
+			Ldr(x15, MemOperand(x2, x1, LSL, 3));
+			Br(x15);
+		}
+		else
+		{
+			GenBranch(arm64_no_update);
+		}
+		Bind(&stay);
+	}
+
 	// DavCast: edge of a polling loop: consume the rest of the timeslice
 	// (cycle counter = min(counter, 0)), the next block start calls the scheduler
 	void GenIdleClamp()
@@ -3044,6 +3119,7 @@ private:
 	RuntimeBlockInfo* block = NULL;
 	bool ocrBlock = false;	// DavCast: inline on-chip RAM / store queue accesses possible for this block
 	bool ocrOp = false;		// DavCast: current op: inline on-chip RAM access (see GenOcrInline)
+	bool pureBlock = false;	// DavCast: polling block (see pollInfo), for side exits to itself
 	bool sqOp = false;		// DavCast: current op: inline store queue write
 	u32 curOpIndex = 0;
 	const int read_memory_rewrite_size = 5;	// ubfx, add, ldr for fast access. calling a handler can use more than 3 depending on offset
