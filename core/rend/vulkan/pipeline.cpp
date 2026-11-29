@@ -270,6 +270,123 @@ void PipelineManager::CreateDepthPassPipeline(int cullMode, bool naomi2)
 					graphicsPipelineCreateInfo).value;
 }
 
+// DavCast: second volume redraw, step 1 (see GetArea1MarkPipeline)
+void PipelineManager::CreateArea1MarkPipeline(int cullMode)
+{
+	const bool naomi2 = false;
+	// Vertex input state
+	vk::PipelineVertexInputStateCreateInfo pipelineVertexInputStateCreateInfo = GetMainVertexInputStateCreateInfo(false, false);
+	// Input assembly state
+	vk::PipelineInputAssemblyStateCreateInfo pipelineInputAssemblyStateCreateInfo
+	(
+			vk::PipelineInputAssemblyStateCreateFlags(),
+			vk::PrimitiveTopology::eTriangleStrip,
+			true	// primitive restart
+	);
+
+	// Viewport and scissor states
+	vk::PipelineViewportStateCreateInfo pipelineViewportStateCreateInfo(vk::PipelineViewportStateCreateFlags(), 1, nullptr, 1, nullptr);
+
+	// Rasterization and multisample states
+	vk::PipelineRasterizationStateCreateInfo pipelineRasterizationStateCreateInfo
+	(
+	  vk::PipelineRasterizationStateCreateFlags(),  // flags
+	  false,                                        // depthClampEnable
+	  false,                                        // rasterizerDiscardEnable
+	  vk::PolygonMode::eFill,                       // polygonMode
+	  cullMode == 3 ? vk::CullModeFlagBits::eBack
+			  : cullMode == 2 ? vk::CullModeFlagBits::eFront
+			  : vk::CullModeFlagBits::eNone,        // cullMode
+	  vk::FrontFace::eCounterClockwise,             // frontFace
+	  false,                                        // depthBiasEnable
+	  0.0f,                                         // depthBiasConstantFactor
+	  0.0f,                                         // depthBiasClamp
+	  0.0f,                                         // depthBiasSlopeFactor
+	  1.0f                                          // lineWidth
+	);
+
+	// Dreamcast uses the last vertex as the provoking vertex, but Vulkan uses the first.
+	// Utilize VK_EXT_provoking_vertex when available to set the provoking vertex to be the
+	// last vertex
+	vk::PipelineRasterizationProvokingVertexStateCreateInfoEXT provokingVertexInfo{};
+	if (GetContext()->hasProvokingVertex())
+	{
+		provokingVertexInfo.provokingVertexMode = vk::ProvokingVertexModeEXT::eLastVertex;
+		pipelineRasterizationStateCreateInfo.pNext = &provokingVertexInfo;
+	}
+
+	vk::PipelineMultisampleStateCreateInfo pipelineMultisampleStateCreateInfo;
+
+	// Depth and stencil
+	// visible (depth equal to the stored one) and shadowed two-volume pixel (0xC1) -> set 0x20
+	vk::StencilOpState stencilOpState(vk::StencilOp::eKeep, vk::StencilOp::eReplace, vk::StencilOp::eKeep, vk::CompareOp::eEqual, 0xC1, 0x20, 0xE1);
+	vk::PipelineDepthStencilStateCreateInfo pipelineDepthStencilStateCreateInfo
+	(
+	  vk::PipelineDepthStencilStateCreateFlags(), // flags
+	  true,                                       // depthTestEnable
+	  false,                                      // depthWriteEnable
+	  vk::CompareOp::eGreaterOrEqual,             // depthCompareOp
+	  false,                                      // depthBoundTestEnable
+	  true,                                       // stencilTestEnable
+	  stencilOpState,                             // front
+	  stencilOpState                              // back
+	);
+
+	// Color flags and blending
+	vk::ColorComponentFlags colorComponentFlags((vk::ColorComponentFlagBits)0);
+	vk::PipelineColorBlendAttachmentState pipelineColorBlendAttachmentState(
+		false,                              // blendEnable
+		vk::BlendFactor::eZero,             // srcColorBlendFactor
+		vk::BlendFactor::eZero,             // dstColorBlendFactor
+		vk::BlendOp::eAdd,                  // colorBlendOp
+		vk::BlendFactor::eZero,             // srcAlphaBlendFactor
+		vk::BlendFactor::eZero,             // dstAlphaBlendFactor
+		vk::BlendOp::eAdd,                  // alphaBlendOp
+		colorComponentFlags                 // colorWriteMask
+	);
+
+	vk::PipelineColorBlendStateCreateInfo pipelineColorBlendStateCreateInfo
+	(
+		vk::PipelineColorBlendStateCreateFlags(),   // flags
+		false,                                      // logicOpEnable
+		vk::LogicOp::eNoOp,                         // logicOp
+		pipelineColorBlendAttachmentState,         // attachments
+		{ { 1.0f, 1.0f, 1.0f, 1.0f } }              // blendConstants
+	);
+
+	std::array<vk::DynamicState, 2> dynamicStates = { vk::DynamicState::eViewport, vk::DynamicState::eScissor };
+	vk::PipelineDynamicStateCreateInfo pipelineDynamicStateCreateInfo(vk::PipelineDynamicStateCreateFlags(), dynamicStates);
+
+	ModVolShaderParams shaderParams { naomi2, !settings.platform.isNaomi2() && config::NativeDepthInterpolation };
+	vk::ShaderModule vertex_module = shaderManager->GetModVolVertexShader(shaderParams);
+	vk::ShaderModule fragment_module = shaderManager->GetModVolShader(!settings.platform.isNaomi2() && config::NativeDepthInterpolation);
+
+	std::array<vk::PipelineShaderStageCreateInfo, 2> stages = {
+			vk::PipelineShaderStageCreateInfo(vk::PipelineShaderStageCreateFlags(), vk::ShaderStageFlagBits::eVertex, vertex_module, "main"),
+			vk::PipelineShaderStageCreateInfo(vk::PipelineShaderStageCreateFlags(), vk::ShaderStageFlagBits::eFragment, fragment_module, "main"),
+	};
+	vk::GraphicsPipelineCreateInfo graphicsPipelineCreateInfo
+	(
+	  vk::PipelineCreateFlags(),                  // flags
+	  stages,                                     // stages
+	  &pipelineVertexInputStateCreateInfo,        // pVertexInputState
+	  &pipelineInputAssemblyStateCreateInfo,      // pInputAssemblyState
+	  nullptr,                                    // pTessellationState
+	  &pipelineViewportStateCreateInfo,           // pViewportState
+	  &pipelineRasterizationStateCreateInfo,      // pRasterizationState
+	  &pipelineMultisampleStateCreateInfo,        // pMultisampleState
+	  &pipelineDepthStencilStateCreateInfo,       // pDepthStencilState
+	  &pipelineColorBlendStateCreateInfo,         // pColorBlendState
+	  &pipelineDynamicStateCreateInfo,            // pDynamicState
+	  *pipelineLayout,                            // layout
+	  renderPass                                  // renderPass
+	);
+
+	area1MarkPipelines[cullMode] =
+			GetContext()->GetDevice().createGraphicsPipelineUnique(GetContext()->GetPipelineCache(),
+					graphicsPipelineCreateInfo).value;
+}
+
 void PipelineManager::CreatePipeline(u32 listType, bool sortTriangles, const PolyParam& pp, int gpuPalette, bool dithering, bool area1)
 {
 	vk::PipelineVertexInputStateCreateInfo pipelineVertexInputStateCreateInfo = GetMainVertexInputStateCreateInfo(true, pp.isNaomi2() && !area1, area1);
@@ -346,8 +463,9 @@ void PipelineManager::CreatePipeline(u32 listType, bool sortTriangles, const Pol
 	vk::StencilOpState stencilOpState;
 	if (shadowed && area1)
 	{
-		// second volume: only where inside a modvol (0x01) on shadow-capable (0x80) two-volume (0x40) pixels
-		stencilOpState = vk::StencilOpState(vk::StencilOp::eKeep, vk::StencilOp::eKeep, vk::StencilOp::eKeep, vk::CompareOp::eEqual, 0xC1, 0, 0xC1);
+		// second volume, step 2: only the pixels marked (0x20) by the mark pipeline, and clear the mark.
+		// No depth test: the mark already did it. The shader uses early fragment tests.
+		stencilOpState = vk::StencilOpState(vk::StencilOp::eKeep, vk::StencilOp::eZero, vk::StencilOp::eKeep, vk::CompareOp::eEqual, 0x20, 0x20, 0x20);
 	}
 	else if (shadowed)
 	{
@@ -362,7 +480,7 @@ void PipelineManager::CreatePipeline(u32 listType, bool sortTriangles, const Pol
 	vk::PipelineDepthStencilStateCreateInfo pipelineDepthStencilStateCreateInfo
 	(
 	  vk::PipelineDepthStencilStateCreateFlags(), // flags
-	  true,                                       // depthTestEnable
+	  !area1,                                     // depthTestEnable
 	  depthWriteEnable,                           // depthWriteEnable
 	  depthOp,                                    // depthCompareOp
 	  false,                                      // depthBoundTestEnable
@@ -419,6 +537,7 @@ void PipelineManager::CreatePipeline(u32 listType, bool sortTriangles, const Pol
 	params.palette = gpuPalette;
 	params.divPosZ = divPosZ;
 	params.dithering = dithering;
+	params.earlyTests = area1;
 	vk::ShaderModule fragment_module = shaderManager->GetFragmentShader(params);
 
 	std::array<vk::PipelineShaderStageCreateInfo, 2> stages = {

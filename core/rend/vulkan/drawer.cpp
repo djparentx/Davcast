@@ -309,30 +309,18 @@ void Drawer::DrawModVols(const vk::CommandBuffer& cmdBuffer, int first, int coun
 				}
 				return true;
 			};
-			// same area1 render state and contiguous in the index buffer: can share one draw
-			auto canMerge = [](const PolyParam& a, const PolyParam& b) {
-				return a.first + a.count == b.first
-					&& a.pcw.full == b.pcw.full && a.isp.full == b.isp.full
-					&& a.tsp1.full == b.tsp1.full && a.tcw1.full == b.tcw1.full
-					&& a.texture1 == b.texture1 && a.tileclip == b.tileclip;
-			};
 			for (u32 i = polyFirst; i < polyLast; i++)
 			{
 				const PolyParam& poly = polys[i];
 				if (poly.count <= 2 || !poly.pcw.Shadow || !poly.pcw.Volume || sameAsArea0(poly))
 					continue;
-				u32 drawCount = poly.count;
-				while (i + 1 < polyLast)
-				{
-					const PolyParam& next = polys[i + 1];
-					if (next.count <= 2 || !next.pcw.Shadow || !next.pcw.Volume
-							|| !canMerge(polys[i], next) || sameAsArea0(next))
-						break;
-					// next is contiguous with the previous poly of the run
-					drawCount += next.count;
-					i++;
-				}
+				// Not merged with the next polys: each poly marks then draws its own pixels,
+				// the colour step has no depth test.
 				TileClipping tileClip = SetTileClip(cmdBuffer, poly.tileclip, scissorRect);
+				// step 1: depth-only draw, sets stencil 0x20 where this poly is visible and shadowed
+				cmdBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelineManager->GetArea1MarkPipeline(poly.isp.CullMode));
+				cmdBuffer.drawIndexed(poly.count, 1, poly.first, 0, 0);
+				// step 2: second volume colour on the marked pixels only (early stencil test), clears the mark
 				float trilinearAlpha = 1.f;
 				if (poly.tsp1.FilterMode > 1 && poly.pcw.Texture && listType != ListType_Punch_Through && poly.tcw1.MipMapped == 1)
 				{
@@ -368,7 +356,7 @@ void Drawer::DrawModVols(const vk::CommandBuffer& cmdBuffer, int first, int coun
 				cmdBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, p);
 				if (poly.pcw.Texture)
 					descriptorSets.bindPerPolyDescriptorSetsArea1(cmdBuffer, poly, listType == ListType_Punch_Through);
-				cmdBuffer.drawIndexed(drawCount, 1, poly.first, 0, 0);
+				cmdBuffer.drawIndexed(poly.count, 1, poly.first, 0, 0);
 			}
 		}
 		SetTileClip(cmdBuffer, 0, scissorRect);

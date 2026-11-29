@@ -271,10 +271,22 @@ public:
 		return *depthPassPipelines[pipehash];
 	}
 
+	// DavCast: second volume redraw, step 1: depth-only draw of a two-volume poly that sets stencil bit 0x20
+	// where it is visible (depth) and shadowed (0xC1)
+	vk::Pipeline GetArea1MarkPipeline(int cullMode)
+	{
+		auto it = area1MarkPipelines.find(cullMode);
+		if (it != area1MarkPipelines.end())
+			return it->second.get();
+		CreateArea1MarkPipeline(cullMode);
+		return *area1MarkPipelines[cullMode];
+	}
+
 	void Reset()
 	{
 		pipelines.clear();
 		modVolPipelines.clear();
+		area1MarkPipelines.clear();
 	}
 
 	vk::PipelineLayout GetPipelineLayout() const { return *pipelineLayout; }
@@ -285,6 +297,7 @@ public:
 private:
 	void CreateModVolPipeline(ModVolMode mode, int cullMode, bool naomi2);
 	void CreateDepthPassPipeline(int cullMode, bool naomi2);
+	void CreateArea1MarkPipeline(int cullMode);
 
 	u64 hash(u32 listType, bool sortTriangles, const PolyParam *pp, int gpuPalette, bool dithering, bool area1) const
 	{
@@ -384,6 +397,7 @@ private:
 	std::map<u64, vk::UniquePipeline> pipelines;
 	std::map<u32, vk::UniquePipeline> modVolPipelines;
 	std::map<u32, vk::UniquePipeline> depthPassPipelines;
+	std::map<int, vk::UniquePipeline> area1MarkPipelines;
 
 	vk::UniquePipelineLayout pipelineLayout;
 	vk::UniqueDescriptorSetLayout perFrameLayout;

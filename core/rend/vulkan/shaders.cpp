@@ -63,6 +63,9 @@ void main()
 )";
 
 static const char FragmentShaderTop[] = R"(
+#if EARLY_TESTS == 1
+layout(early_fragment_tests) in;
+#endif
 layout (location = 0) out vec4 FragColor;
 #define gl_FragColor FragColor
 
@@ -290,7 +293,9 @@ void main()
 #else
 	highp float w = 100000.0 * vtx_uv.z;
 #endif
+#if EARLY_TESTS == 0
 	gl_FragDepth = log2(1.0 + max(w, -0.999999)) / 34.0;
+#endif
 
 #if DITHERING == 1
 	float ditherTable[16] = float[](
@@ -761,6 +766,7 @@ vk::UniqueShaderModule ShaderManager::compileShader(const FragmentShaderParams& 
 		.addConstant("pp_Palette", params.palette)
 		.addConstant("DIV_POS_Z", (int)params.divPosZ)
 		.addConstant("DITHERING", (int)params.dithering)
+		.addConstant("EARLY_TESTS", (int)params.earlyTests)
 		.addSource(GouraudSource)
 		.addSource(FragmentShaderTop)
 		.addSource(FragmentShaderCommon)
