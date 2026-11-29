@@ -117,6 +117,16 @@ static bool fastFtrv()
 	return value;
 }
 
+// DAVCAST_OCR_FAST=0: on-chip RAM (7C000000-7FFFFFFF) accesses always go through the C handlers
+static bool ocrFast()
+{
+	static const bool value = [] {
+		const char *env = getenv("DAVCAST_OCR_FAST");
+		return env == nullptr || env[0] != '0';
+	}();
+	return value;
+}
+
 static void jitWriteProtect(Sh4CodeBuffer &codeBuffer, bool enable)
 {
 #ifdef TARGET_IPHONE
@@ -1742,21 +1752,33 @@ public:
 		// Store Queue write handlers
 		Label writeStoreQueue32Label;
 		Bind(&writeStoreQueue32Label);
-		Lsr(x7, x0, 26);
-		Cmp(x7, 0x38);
-		GenStubTailCall(addrspace::write32, Condition::ne);
-		And(x0, x0, 0x3f);
-		Str(w1, MemOperand(x28, x0));
-		Ret();
+		{
+			Label notSq;
+			Lsr(x7, x0, 26);
+			Cmp(x7, 0x38);
+			B(&notSq, ne);
+			And(x0, x0, 0x3f);
+			Str(w1, MemOperand(x28, x0));
+			Ret();
+			Bind(&notSq);
+			GenOcrFastPath(false, 4);
+			GenStubTailCall(addrspace::write32);
+		}
 
 		Label writeStoreQueue64Label;
 		Bind(&writeStoreQueue64Label);
-		Lsr(x7, x0, 26);
-		Cmp(x7, 0x38);
-		GenStubTailCall(addrspace::write64, Condition::ne);
-		And(x0, x0, 0x3f);
-		Str(x1, MemOperand(x28, x0));
-		Ret();
+		{
+			Label notSq;
+			Lsr(x7, x0, 26);
+			Cmp(x7, 0x38);
+			B(&notSq, ne);
+			And(x0, x0, 0x3f);
+			Str(x1, MemOperand(x28, x0));
+			Ret();
+			Bind(&notSq);
+			GenOcrFastPath(false, 8);
+			GenStubTailCall(addrspace::write64);
+		}
 
 		// DavCast: out-of-line slow path stubs for faulting fast memory accesses (see rewrite())
 		// Called with bl from the block: w0 is the sh4 address, w1/x1 the value to write.
@@ -1764,22 +1786,30 @@ public:
 		Label readMemorySlowLabel[4];
 		Label writeMemorySlowLabel[4];
 		Bind(&readMemorySlowLabel[0]);
+		GenOcrFastPath(true, 1);
 		GenStubTailCall(addrspace::read8SX32);
 		Bind(&readMemorySlowLabel[1]);
+		GenOcrFastPath(true, 2);
 		GenStubTailCall(addrspace::read16SX32);
 		Bind(&readMemorySlowLabel[2]);
+		GenOcrFastPath(true, 4);
 		GenStubTailCall(addrspace::read32);
 		Bind(&readMemorySlowLabel[3]);
+		GenOcrFastPath(true, 8);
 		GenStubTailCall(addrspace::read64);
 		Bind(&writeMemorySlowLabel[0]);
 		Uxtb(w1, w1);
+		GenOcrFastPath(false, 1);
 		GenStubTailCall(addrspace::write8);
 		Bind(&writeMemorySlowLabel[1]);
 		Uxth(w1, w1);
+		GenOcrFastPath(false, 2);
 		GenStubTailCall(addrspace::write16);
 		Bind(&writeMemorySlowLabel[2]);
+		GenOcrFastPath(false, 4);
 		GenStubTailCall(addrspace::write32);
 		Bind(&writeMemorySlowLabel[3]);
+		GenOcrFastPath(false, 8);
 		GenStubTailCall(addrspace::write64);
 
 		// DavCast: slow path stubs for the direct memory accesses.
@@ -1895,6 +1925,53 @@ private:
 
 	// DavCast: end of a stub called with bl from the block: tail branch to the C handler, so it returns to the block.
 	// With the cycle counter in w18, call it instead so w18 can be saved and reloaded, then return.
+	// DavCast: on-chip RAM fast path at the start of a memory slow path stub.
+	// w0: sh4 address, w1/x1: value to write. Handles 7C000000-7FFFFFFF when CCR.ORA=1 and CCR.OIX=0
+	// (same offset as ReadMem_area7_OCR/WriteMem_area7_OCR) and returns to the block, else falls through.
+	// Clobbers w2-w4 only (the C handlers clobber all caller-saved registers anyway).
+	void GenOcrFastPath(bool read, u32 size)
+	{
+		if (!ocrFast())
+			return;
+		Label notOcr;
+		Lsr(w2, w0, 26);
+		Cmp(w2, 0x1f);
+		B(&notOcr, ne);
+		Mov(x3, reinterpret_cast<uintptr_t>(&CCN_CCR.reg_data));
+		Ldr(w3, MemOperand(x3));
+		And(w3, w3, 0xa0);			// ORA | OIX
+		Cmp(w3, 0x20);				// ORA=1, OIX=0
+		B(&notOcr, ne);
+		Lsr(w2, w0, 1);
+		And(w2, w2, 0x1000);
+		And(w4, w0, 0xfff);
+		Orr(w2, w2, w4);
+		Mov(x3, reinterpret_cast<uintptr_t>(sh4_onChipRam()));
+		const MemOperand mem(x3, x2);
+		if (read)
+		{
+			switch (size)
+			{
+			case 1: Ldrsb(w0, mem); break;
+			case 2: Ldrsh(w0, mem); break;
+			case 4: Ldr(w0, mem); break;
+			default: Ldr(x0, mem); break;
+			}
+		}
+		else
+		{
+			switch (size)
+			{
+			case 1: Strb(w1, mem); break;
+			case 2: Strh(w1, mem); break;
+			case 4: Str(w1, mem); break;
+			default: Str(x1, mem); break;
+			}
+		}
+		Ret();
+		Bind(&notOcr);
+	}
+
 	template <typename R, typename... P>
 	void GenStubTailCall(R (*target)(P...), Condition cond = al)
 	{

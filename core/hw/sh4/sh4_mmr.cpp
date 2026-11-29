@@ -561,6 +561,11 @@ inline static u32 onChipRamOffset(u32 addr) {
 	return ((addr >> (CCN_CCR.OIX == 1 ? 13 : 1)) & 0x1000) | (addr & 0xfff);
 }
 
+// DavCast: used by the arm64 dynarec on-chip RAM fast path
+u8 *sh4_onChipRam() {
+	return OnChipRAM.data();
+}
+
 template <class T>
 T DYNACALL ReadMem_area7_OCR(u32 addr)
 {

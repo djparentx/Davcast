@@ -7,6 +7,7 @@
 
 //For mem mapping
 void map_area7();
+u8 *sh4_onChipRam();
 void map_p4();
 
 void sh4_mmr_init();
