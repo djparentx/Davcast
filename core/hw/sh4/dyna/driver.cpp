@@ -251,7 +251,11 @@ static DynarecCodeEntryPtr findOrCompile()
 {
 	DynarecCodeEntryPtr rv = bm_GetCodeByVAddr(Sh4cntx.pc);  // Returns exec addr
 	if (rv == ngen_FailedToFindBlock)
-		rv = (DynarecCodeEntryPtr)CC_RW2RX(compilePC(0));  // Returns rw addr
+	{
+		DynarecCodeEntryPtr rw = compilePC(0);  // Returns rw addr
+		// DavCast: nullptr if the block couldn't be compiled (exception raised while decoding)
+		rv = rw == nullptr ? nullptr : (DynarecCodeEntryPtr)CC_RW2RX(rw);
+	}
 	
 	return rv;
 }
@@ -291,10 +295,27 @@ void* DYNACALL rdv_LinkBlock(u8* code,u32 dpc)
 			Sh4cntx.pc = rbi->NextBlock;
 	}
 
+	const u32 targetPc = Sh4cntx.pc;
 	DynarecCodeEntryPtr rv = findOrCompile();  // Returns rx ptr
+	if (rv == nullptr)
+	{
+		// DavCast: the target block couldn't be compiled (an exception was raised while decoding it,
+		// Sh4cntx.pc is now the exception handler). Go to the handler and don't link.
+		WARN_LOG(DYNAREC, "rdv_LinkBlock: block %08x type %x: compiling %08x failed, pc now %08x",
+				rbi->vaddr, rbi->BlockType, targetPc, Sh4cntx.pc);
+		rv = findOrCompile();
+		return (void *)rv;
+	}
 
 	if (mmu_enabled())
 		return (void *)rv;
+	if (!stale_block && bm_GetBlock(Sh4cntx.pc) == nullptr)
+	{
+		// DavCast: shouldn't happen, but linking to a missing block would crash
+		WARN_LOG(DYNAREC, "rdv_LinkBlock: block %08x type %x: no block at %08x after compiling",
+				rbi->vaddr, rbi->BlockType, Sh4cntx.pc);
+		return (void *)rv;
+	}
 	if (!stale_block)
 	{
 		if (bcls == BET_CLS_Dynamic)
