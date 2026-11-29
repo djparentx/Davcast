@@ -58,7 +58,7 @@ void main()
 	vtx_uv.xy *= vpos.z;
 	vpos.w = 1.0;
 #if VTX_DEPTH == 1
-	vpos.z = vpos.z * uniformBuffer.depthScale.x;
+	vpos.z = vpos.z * uniformBuffer.depthScale.x;	// viewport depth range (0, 1), see Drawer
 #else
 	vpos.z = 0.0;
 #endif
@@ -338,7 +338,7 @@ void main()
 	depth = vpos.z;
 	vpos.w = 1.0;
 #if VTX_DEPTH == 1
-	vpos.z = vpos.z * uniformBuffer.depthScale.x;
+	vpos.z = vpos.z * uniformBuffer.depthScale.x;	// viewport depth range (0, 1), see Drawer
 #else
 	vpos.z = 0.0;
 #endif

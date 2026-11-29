@@ -602,7 +602,9 @@ vk::CommandBuffer TextureDrawer::BeginRenderPass()
 	const std::array<vk::ClearValue, 2> clear_colors = { vk::ClearColorValue(std::array<float, 4> { 0.f, 0.f, 0.f, 1.f }), vk::ClearDepthStencilValue { 0.f, 0 } };
 	commandBuffer.beginRenderPass(vk::RenderPassBeginInfo(rttPipelineManager->GetRenderPass(),	*framebuffers[GetCurrentImage()],
 			vk::Rect2D( { 0, 0 }, { width, height }), clear_colors), vk::SubpassContents::eInline);
-	commandBuffer.setViewport(0, vk::Viewport(0.0f, 0.0f, (float)width, (float)height, 1.0f, 0.0f));
+	// DavCast: with vertex depth (see vertexDepth()) the stored depth is z / max z: depth range (0, 1)
+	const bool vtxDepth = vertexDepth(!settings.platform.isNaomi2() && config::NativeDepthInterpolation);
+	commandBuffer.setViewport(0, vk::Viewport(0.0f, 0.0f, (float)width, (float)height, vtxDepth ? 0.0f : 1.0f, vtxDepth ? 1.0f : 0.0f));
 	Rect scissor = matrices.getBaseScissor();
 	baseScissor = vk::Rect2D(vk::Offset2D(scissor.origin.x, scissor.origin.y), vk::Extent2D(scissor.size.x, scissor.size.y));
 	commandBuffer.setScissor(0, baseScissor);
@@ -794,7 +796,9 @@ vk::CommandBuffer ScreenDrawer::BeginRenderPass()
 		currentCommandBuffer = commandBuffer;
 		renderPassStarted = true;
 	}
-	currentCommandBuffer.setViewport(0, vk::Viewport(0.0f, 0.0f, (float)viewport.width, (float)viewport.height, 1.0f, 0.0f));
+	// DavCast: with vertex depth (see vertexDepth()) the stored depth is z / max z: depth range (0, 1)
+	const bool vtxDepth = vertexDepth(!settings.platform.isNaomi2() && config::NativeDepthInterpolation);
+	currentCommandBuffer.setViewport(0, vk::Viewport(0.0f, 0.0f, (float)viewport.width, (float)viewport.height, vtxDepth ? 0.0f : 1.0f, vtxDepth ? 1.0f : 0.0f));
 
 	matrices.CalcMatrices(rendContext, viewport.width, viewport.height);
 
