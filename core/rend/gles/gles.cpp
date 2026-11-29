@@ -486,6 +486,7 @@ void termGLCommon()
 static void gles_term()
 {
 	gl.vbo.mainVAO.term();
+	gl.vbo.mainVAO1.term();
 	gl.vbo.modvolVAO.term();
 	gl.vbo.geometry.reset();
 	gl.vbo.modvols.reset();

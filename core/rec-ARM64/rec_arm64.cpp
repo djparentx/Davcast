@@ -138,6 +138,16 @@ static bool ocrInline()
 	}();
 	return value;
 }
+// DAVCAST_SMC16=0: block code checks compare 8 bytes at a time (original)
+static bool smcCheck16()
+{
+	static const bool value = [] {
+		const char *env = getenv("DAVCAST_SMC16");
+		return env == nullptr || env[0] != '0';
+	}();
+	return value;
+}
+
 // DAVCAST_SQ_INLINE=0: no inline store queue writes in the blocks
 static bool sqInline()
 {
@@ -2888,6 +2898,18 @@ private:
 			{
 				Ldr(x9, reinterpret_cast<uintptr_t>(ptr));
 
+				// DavCast: 16 bytes per compare chain (ldp + ccmp) instead of 8
+				while (sz >= 16 && smcCheck16())
+				{
+					Ldp(x10, x12, MemOperand(x9, 16, PostIndex));
+					Ldr(x11, *(u64*)ptr);
+					Ldr(x13, *(u64*)(ptr + 8));
+					Cmp(x10, x11);
+					Ccmp(x12, x13, NoFlag, eq);
+					B(ne, &blockcheck_fail);
+					sz -= 16;
+					ptr += 16;
+				}
 				while (sz > 0)
 				{
 					if (sz >= 8)
