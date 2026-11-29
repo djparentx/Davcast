@@ -121,6 +121,48 @@ void onFrame(const rend_context& ctx)
 	fprintf(f, "%-22s %zu\n", "render passes", ctx.render_passes.size());
 	fprintf(f, "%-22s %zu\n", "sorted triangles", ctx.sortedTriangles.size());
 
+	fprintf(f, "%-22s scale_factor %u intensity_shadow %u (0x%08x)\n", "FPU_SHAD_SCALE",
+			(u32)FPU_SHAD_SCALE.scale_factor, (u32)FPU_SHAD_SCALE.intensity_shadow, (u32)FPU_SHAD_SCALE.full);
+	fprintf(f, "%-22s %zu\n", "modvol triangles", ctx.modtrig.size());
+	fprintf(f, "%-22s %zu\n", "modvols opaque", ctx.global_param_mvo.size());
+	fprintf(f, "%-22s %zu\n", "modvols translucent", ctx.global_param_mvo_tr.size());
+	for (size_t i = 0; i < ctx.render_passes.size(); i++)
+	{
+		const RenderPass& rp = ctx.render_passes[i];
+		fprintf(f, "pass %zu: op_end %u mvo_end %u pt_end %u tr_end %u mvo_tr_end %u sorted_tr_end %u autosort %d z_clear %d mv_op_tr_shared %d\n",
+				i, rp.op_count, rp.mvo_count, rp.pt_count, rp.tr_count, rp.mvo_tr_count, rp.sorted_tr_count,
+				rp.autosort ? 1 : 0, rp.z_clear ? 1 : 0, rp.mv_op_tr_shared ? 1 : 0);
+	}
+
+	// polys flagged Shadow / Volume (two-volume) in each list
+	const std::vector<PolyParam> *lists[3] = { &ctx.global_param_op, &ctx.global_param_pt, &ctx.global_param_tr };
+	const char *listNames[3] = { "opaque", "punch-through", "translucent" };
+	for (int l = 0; l < 3; l++)
+	{
+		size_t shadow = 0, volume = 0, both = 0;
+		for (const PolyParam& pp : *lists[l])
+		{
+			shadow += pp.pcw.Shadow;
+			volume += pp.pcw.Volume;
+			both += pp.pcw.Shadow & pp.pcw.Volume;
+		}
+		fprintf(f, "%-22s polys %zu shadow %zu volume %zu shadow+volume %zu\n", listNames[l], lists[l]->size(), shadow, volume, both);
+	}
+
+	// modifier volume params (first 64 of each list)
+	const std::vector<ModifierVolumeParam> *mvLists[2] = { &ctx.global_param_mvo, &ctx.global_param_mvo_tr };
+	const char *mvNames[2] = { "modvol opaque", "modvol translucent" };
+	for (int l = 0; l < 2; l++)
+	{
+		fprintf(f, "\n%s (first 64)\n%6s %8s %6s %5s %5s %5s\n", mvNames[l], "idx", "first", "count", "cull", "dmod", "vlast");
+		for (size_t i = 0; i < mvLists[l]->size() && i < 64; i++)
+		{
+			const ModifierVolumeParam& mv = (*mvLists[l])[i];
+			fprintf(f, "%6zu %8u %6u %5u %5u %5u\n", i, mv.first, mv.count,
+					(u32)mv.isp.CullMode, (u32)mv.isp.DepthMode, (u32)mv.isp.VolumeLast);
+		}
+	}
+
 	dumpList(f, "opaque", ctx.global_param_op, ctx);
 	dumpList(f, "punch-through", ctx.global_param_pt, ctx);
 	dumpList(f, "translucent", ctx.global_param_tr, ctx);
