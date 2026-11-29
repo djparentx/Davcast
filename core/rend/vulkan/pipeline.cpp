@@ -85,7 +85,7 @@ void PipelineManager::CreateModVolPipeline(ModVolMode mode, int cullMode, bool n
 		stencilOpState = vk::StencilOpState(vk::StencilOp::eZero, vk::StencilOp::eKeep, vk::StencilOp::eZero, vk::CompareOp::eEqual, 3, 3, 1);
 		break;
 	case ModVolMode::Final:
-		stencilOpState = vk::StencilOpState(vk::StencilOp::eZero, vk::StencilOp::eZero, vk::StencilOp::eZero, vk::CompareOp::eEqual, 0x81, 3, 0x81);
+		stencilOpState = vk::StencilOpState(vk::StencilOp::eZero, vk::StencilOp::eZero, vk::StencilOp::eZero, vk::CompareOp::eEqual, 0xC1, 3, 0x81);
 		break;
 	}
 	vk::PipelineDepthStencilStateCreateInfo pipelineDepthStencilStateCreateInfo
@@ -270,9 +270,11 @@ void PipelineManager::CreateDepthPassPipeline(int cullMode, bool naomi2)
 					graphicsPipelineCreateInfo).value;
 }
 
-void PipelineManager::CreatePipeline(u32 listType, bool sortTriangles, const PolyParam& pp, int gpuPalette, bool dithering)
+void PipelineManager::CreatePipeline(u32 listType, bool sortTriangles, const PolyParam& pp, int gpuPalette, bool dithering, bool area1)
 {
-	vk::PipelineVertexInputStateCreateInfo pipelineVertexInputStateCreateInfo = GetMainVertexInputStateCreateInfo(true, pp.isNaomi2());
+	vk::PipelineVertexInputStateCreateInfo pipelineVertexInputStateCreateInfo = GetMainVertexInputStateCreateInfo(true, pp.isNaomi2() && !area1, area1);
+	const TSP& tsp = area1 ? pp.tsp1 : pp.tsp;
+	const TCW& tcw = area1 ? pp.tcw1 : pp.tcw;
 
 	// Input assembly state
 	vk::PipelineInputAssemblyStateCreateInfo pipelineInputAssemblyStateCreateInfo;
@@ -320,12 +322,14 @@ void PipelineManager::CreatePipeline(u32 listType, bool sortTriangles, const Pol
 
 	// Depth and stencil
 	vk::CompareOp depthOp;
-	if (listType == ListType_Punch_Through || sortTriangles)
+	if (listType == ListType_Punch_Through || sortTriangles || area1)
 		depthOp = vk::CompareOp::eGreaterOrEqual;
 	else
 		depthOp = depthOps[pp.isp.DepthMode];
 	bool depthWriteEnable;
-	if (sortTriangles /* && !config::PerStripSorting */)
+	if (area1)
+		depthWriteEnable = false;
+	else if (sortTriangles /* && !config::PerStripSorting */)
 		// FIXME temporary work-around for intel driver bug
 		depthWriteEnable = GetContext()->GetVendorID() == VulkanContext::VENDOR_INTEL;
 	else
@@ -340,12 +344,18 @@ void PipelineManager::CreatePipeline(u32 listType, bool sortTriangles, const Pol
 
 	bool shadowed = listType == ListType_Opaque || listType == ListType_Punch_Through;
 	vk::StencilOpState stencilOpState;
-	if (shadowed)
+	if (shadowed && area1)
 	{
+		// second volume: only where inside a modvol (0x01) on shadow-capable (0x80) two-volume (0x40) pixels
+		stencilOpState = vk::StencilOpState(vk::StencilOp::eKeep, vk::StencilOp::eKeep, vk::StencilOp::eKeep, vk::CompareOp::eEqual, 0xC1, 0, 0xC1);
+	}
+	else if (shadowed)
+	{
+		// 0x80: shadow-capable, 0x40: two-volume (second volume replaces the 1/256 scaling)
+		u32 ref = 0;
 		if (pp.pcw.Shadow != 0)
-			stencilOpState = vk::StencilOpState(vk::StencilOp::eKeep, vk::StencilOp::eReplace, vk::StencilOp::eKeep, vk::CompareOp::eAlways, 0, 0x80, 0x80);
-		else
-			stencilOpState = vk::StencilOpState(vk::StencilOp::eKeep, vk::StencilOp::eReplace, vk::StencilOp::eKeep, vk::CompareOp::eAlways, 0, 0x80, 0);
+			ref = pp.pcw.Volume ? 0xC0 : 0x80;
+		stencilOpState = vk::StencilOpState(vk::StencilOp::eKeep, vk::StencilOp::eReplace, vk::StencilOp::eKeep, vk::CompareOp::eAlways, 0, 0xC0, ref);
 	}
 	else
 		stencilOpState = vk::StencilOpState(vk::StencilOp::eKeep, vk::StencilOp::eKeep, vk::StencilOp::eKeep, vk::CompareOp::eNever);
@@ -365,8 +375,8 @@ void PipelineManager::CreatePipeline(u32 listType, bool sortTriangles, const Pol
 	vk::ColorComponentFlags colorComponentFlags(vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG | vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA);
 	// Apparently punch-through polys support blending, or at least some combinations
 	// Opaque polygons support blending in list continuations (wild guess)
-	u32 src = pp.tsp.SrcInstr;
-	u32 dst = pp.tsp.DstInstr;
+	u32 src = tsp.SrcInstr;
+	u32 dst = tsp.DstInstr;
 	vk::PipelineColorBlendAttachmentState pipelineColorBlendAttachmentState
 	{
 	  true,                          // blendEnable
@@ -392,20 +402,20 @@ void PipelineManager::CreatePipeline(u32 listType, bool sortTriangles, const Pol
 	vk::PipelineDynamicStateCreateInfo pipelineDynamicStateCreateInfo(vk::PipelineDynamicStateCreateFlags(), 2, dynamicStates);
 
 	bool divPosZ = !settings.platform.isNaomi2() && config::NativeDepthInterpolation;
-	vk::ShaderModule vertex_module = shaderManager->GetVertexShader(VertexShaderParams { pp.pcw.Gouraud == 1, pp.isNaomi2(), divPosZ, pp.isNaomi2() && pp.pcw.Texture == 1 });
+	vk::ShaderModule vertex_module = shaderManager->GetVertexShader(VertexShaderParams { pp.pcw.Gouraud == 1, pp.isNaomi2() && !area1, divPosZ, pp.isNaomi2() && !area1 && pp.pcw.Texture == 1 });
 	FragmentShaderParams params = {};
 	params.alphaTest = listType == ListType_Punch_Through;
-	params.bumpmap = pp.tcw.PixelFmt == PixelBumpMap;
-	params.clamping = pp.tsp.ColorClamp;
+	params.bumpmap = tcw.PixelFmt == PixelBumpMap;
+	params.clamping = tsp.ColorClamp;
 	params.insideClipTest = (pp.tileclip >> 28) == 3;
-	params.fog = config::Fog ? pp.tsp.FogCtrl : 2;
+	params.fog = config::Fog ? tsp.FogCtrl : 2;
 	params.gouraud = pp.pcw.Gouraud;
-	params.ignoreTexAlpha = pp.tsp.IgnoreTexA || pp.tcw.PixelFmt == Pixel565;
+	params.ignoreTexAlpha = tsp.IgnoreTexA || tcw.PixelFmt == Pixel565;
 	params.offset = pp.pcw.Offset;
-	params.shaderInstr = pp.tsp.ShadInstr;
+	params.shaderInstr = tsp.ShadInstr;
 	params.texture = pp.pcw.Texture;
-	params.trilinear = pp.pcw.Texture && pp.tsp.FilterMode > 1 && listType != ListType_Punch_Through && pp.tcw.MipMapped == 1;
-	params.useAlpha = pp.tsp.UseAlpha;
+	params.trilinear = pp.pcw.Texture && tsp.FilterMode > 1 && listType != ListType_Punch_Through && tcw.MipMapped == 1;
+	params.useAlpha = tsp.UseAlpha;
 	params.palette = gpuPalette;
 	params.divPosZ = divPosZ;
 	params.dithering = dithering;
@@ -432,6 +442,6 @@ void PipelineManager::CreatePipeline(u32 listType, bool sortTriangles, const Pol
 	  renderPass                                  // renderPass
 	);
 
-	pipelines[hash(listType, sortTriangles, &pp, gpuPalette, dithering)] = GetContext()->GetDevice().createGraphicsPipelineUnique(GetContext()->GetPipelineCache(),
+	pipelines[hash(listType, sortTriangles, &pp, gpuPalette, dithering, area1)] = GetContext()->GetDevice().createGraphicsPipelineUnique(GetContext()->GetPipelineCache(),
 			graphicsPipelineCreateInfo).value;
 }
