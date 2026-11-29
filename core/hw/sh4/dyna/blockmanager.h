@@ -42,7 +42,7 @@ struct RuntimeBlockInfo
 
 	BlockEndType BlockType;
 	bool has_jcond;
-	bool idleSpin;	// DavCast: arm64 dynarec, self-looping polling block (see isIdleSpin)
+	u8 idleSpin;	// DavCast: arm64 dynarec, polling loop edges (1 = branch, 2 = next), see idleSpinEdges
 	bool read_only;
 
 	std::vector<shil_opcode> oplist;

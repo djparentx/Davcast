@@ -26,6 +26,7 @@
 #endif
 #include <map>
 #include <set>
+#include <unordered_map>
 
 #include <aarch64/macro-assembler-aarch64.h>
 using namespace vixl::aarch64;
@@ -137,8 +138,21 @@ static bool ocrInline()
 	}();
 	return value;
 }
-// Blocks (vaddr) that accessed the area 7 / P4 range: recompiled with inline on-chip RAM accesses
-static std::set<u32> ocrBlocks;
+// DAVCAST_SQ_INLINE=0: no inline store queue writes in the blocks
+static bool sqInline()
+{
+	static const bool value = [] {
+		const char *env = getenv("DAVCAST_SQ_INLINE");
+		return env == nullptr || env[0] != '0';
+	}();
+	return value;
+}
+// Direct memory access sites: host address of the load/store -> (block vaddr << 16) | op index
+static std::unordered_map<uintptr_t, u64> memOpSites;
+// Ops that faulted on the area 7 / P4 range (on-chip RAM) or on a store queue address:
+// their block is recompiled with an inline access for these ops only
+static std::set<u64> ocrOps;
+static std::set<u64> sqOps;
 
 // DAVCAST_JDYN_CACHE=0: dynamic jumps, calls and returns always use the block table lookup
 static bool jdynCache()
@@ -152,36 +166,36 @@ static bool jdynCache()
 
 static std::vector<std::pair<const void *, const char *>> mainloopLabels;
 
-// DavCast: polling loop made of a single block that branches to itself, reads memory but writes none,
-// and carries no register state from one pass to the next (no register is both read before being
-// written and written). Nothing it reads can change before the end of the timeslice except through
-// other threads, so the rest of the timeslice is consumed at once instead of spinning.
-// DAVCAST_IDLESKIP2=0 disables it.
-static bool isIdleSpin(const RuntimeBlockInfo *block)
+// DavCast: polling loops. A block is "pure" if it reads memory but writes none, uses only simple integer ops,
+// and carries no register state from one pass to the next (no register both read before being written
+// and written). A loop of one or two pure blocks only re-reads memory that nothing but an event or another
+// thread can change, so the rest of the timeslice is consumed at once instead of spinning.
+// Returns the edges to mark: 1 = branch taken, 2 = next. DAVCAST_IDLESKIP2=0 disables it.
+struct PollInfo
 {
-	static const bool enabled = [] {
-		const char *env = getenv("DAVCAST_IDLESKIP2");
-		return env == nullptr || env[0] != '0';
-	}();
-	if (!enabled || mmu_enabled())
-		return false;
-	if ((block->BlockType != BET_Cond_0 && block->BlockType != BET_Cond_1) || block->BranchBlock != block->vaddr)
-		return false;
-	if (block->oplist.empty() || block->oplist.size() > 16)
-		return false;
+	bool pure = false;
 	std::set<u32> written, liveIn;
+};
+
+static PollInfo pollInfo(const RuntimeBlockInfo *block)
+{
+	PollInfo info;
+	if (block->oplist.empty() || block->oplist.size() > 16)
+		return info;
+	if (block->BlockType != BET_Cond_0 && block->BlockType != BET_Cond_1 && block->BlockType != BET_StaticJump)
+		return info;
 	auto readParam = [&](const shil_param& p) {
 		if (!p.is_reg())
 			return;
 		for (u32 k = 0; k < p.count(); k++)
-			if (written.count(p._reg + k) == 0)
-				liveIn.insert(p._reg + k);
+			if (info.written.count(p._reg + k) == 0)
+				info.liveIn.insert(p._reg + k);
 	};
 	auto writeParam = [&](const shil_param& p) {
 		if (!p.is_reg())
 			return;
 		for (u32 k = 0; k < p.count(); k++)
-			written.insert(p._reg + k);
+			info.written.insert(p._reg + k);
 	};
 	for (const shil_opcode& op : block->oplist)
 	{
@@ -207,7 +221,7 @@ static bool isIdleSpin(const RuntimeBlockInfo *block)
 		case shop_jcond:
 			break;
 		default:
-			return false;
+			return info;
 		}
 		readParam(op.rs1);
 		readParam(op.rs2);
@@ -215,10 +229,60 @@ static bool isIdleSpin(const RuntimeBlockInfo *block)
 		writeParam(op.rd);
 		writeParam(op.rd2);
 	}
-	for (u32 r : liveIn)
-		if (written.count(r) != 0)
+	for (u32 r : info.liveIn)
+		if (info.written.count(r) != 0)
+			return info;
+	info.pure = true;
+	return info;
+}
+
+static bool disjoint(const std::set<u32>& a, const std::set<u32>& b)
+{
+	for (u32 r : a)
+		if (b.count(r) != 0)
 			return false;
 	return true;
+}
+
+static u8 idleSpinEdges(const RuntimeBlockInfo *block)
+{
+	static const bool enabled = [] {
+		const char *env = getenv("DAVCAST_IDLESKIP2");
+		return env == nullptr || env[0] != '0';
+	}();
+	if (!enabled || mmu_enabled())
+		return 0;
+	if (block->BlockType != BET_Cond_0 && block->BlockType != BET_Cond_1)
+		return 0;
+	const PollInfo self = pollInfo(block);
+	if (!self.pure)
+		return 0;
+	u8 edges = 0;
+	const u32 targets[2] = { block->BranchBlock, block->NextBlock };
+	for (int e = 0; e < 2; e++)
+	{
+		const u32 target = targets[e];
+		if (target == NullAddress)
+			continue;
+		if (target == block->vaddr)
+		{
+			edges |= 1 << e;
+			continue;
+		}
+		// two-block loop: the target goes back to this block
+		RuntimeBlockInfoPtr other = bm_GetBlock(target);
+		if (!other || other->vaddr != target)
+			continue;
+		if (other->BranchBlock != block->vaddr && other->NextBlock != block->vaddr)
+			continue;
+		const PollInfo oinfo = pollInfo(other.get());
+		if (!oinfo.pure)
+			continue;
+		if (!disjoint(self.liveIn, oinfo.written) || !disjoint(oinfo.liveIn, self.written))
+			continue;
+		edges |= 1 << e;
+	}
+	return edges;
 }
 
 static void jitWriteProtect(Sh4CodeBuffer &codeBuffer, bool enable)
@@ -405,10 +469,10 @@ public:
 		//printf("REC-ARM64 compiling %08x\n", block->addr);
 		jitWriteProtect(codeBuffer, false);
 		this->block = block;
-		ocrBlock = !mmu_enabled() && ocrInline() && ocrBlocks.count(block->vaddr) != 0;
-		block->idleSpin = isIdleSpin(block);
+		ocrBlock = !mmu_enabled() && (ocrInline() || sqInline());
+		block->idleSpin = idleSpinEdges(block);
 		if (block->idleSpin)
-			INFO_LOG(DYNAREC, "Idle spin loop at %08x", block->vaddr);
+			INFO_LOG(DYNAREC, "Idle spin loop at %08x edges %d", block->vaddr, block->idleSpin);
 		CheckBlock(force_checks, block);
 		
 		// run register allocator
@@ -454,6 +518,18 @@ public:
 		{
 			shil_opcode& op  = block->oplist[i];
 			regalloc.OpBegin(&op, i);
+			curOpIndex = (u32)i;
+			if (ocrBlock)
+			{
+				const u64 opKey = ((u64)block->vaddr << 16) | (u64)i;
+				ocrOp = ocrInline() && ocrOps.count(opKey) != 0;
+				sqOp = sqInline() && sqOps.count(opKey) != 0;
+			}
+			else
+			{
+				ocrOp = false;
+				sqOp = false;
+			}
 
 			switch (op.op)
 			{
@@ -1452,23 +1528,8 @@ public:
 				Label branch_not_taken;
 
 				B(ne, &branch_not_taken);
-				if (block->idleSpin)
-				{
-					// DavCast: polling loop branching to itself: consume the rest of the timeslice
-					// (cycle counter = min(counter, 0)), the next pass calls the scheduler
-					if (ccInReg)
-					{
-						Cmp(w18, 0);
-						Csel(w18, wzr, w18, gt);
-					}
-					else
-					{
-						Ldr(w11, sh4_context_mem_operand(&sh4ctx.cycle_counter));
-						Cmp(w11, 0);
-						Csel(w11, wzr, w11, gt);
-						Str(w11, sh4_context_mem_operand(&sh4ctx.cycle_counter));
-					}
-				}
+				if (block->idleSpin & 1)
+					GenIdleClamp();
 #ifndef NO_BLOCK_LINKING
 				if (block->pBranchBlock != NULL)
 				{
@@ -1498,6 +1559,8 @@ public:
 				}
 
 				Bind(&branch_not_taken);
+				if (block->idleSpin & 2)
+					GenIdleClamp();
 
 #ifndef NO_BLOCK_LINKING
 				if (block->pNextBlock != NULL)
@@ -2450,7 +2513,32 @@ private:
 		return true;
 	}
 
-	// DavCast: inline on-chip RAM access for the blocks in ocrBlocks.
+	// DavCast: the next instruction is the load/store of a direct memory access of the current op
+	void recordMemSite()
+	{
+		if (ocrBlock)
+			memOpSites[GetCursorAddress<uintptr_t>()] = ((u64)block->vaddr << 16) | curOpIndex;
+	}
+
+	// DavCast: edge of a polling loop: consume the rest of the timeslice
+	// (cycle counter = min(counter, 0)), the next block start calls the scheduler
+	void GenIdleClamp()
+	{
+		if (ccInReg)
+		{
+			Cmp(w18, 0);
+			Csel(w18, wzr, w18, gt);
+		}
+		else
+		{
+			Ldr(w11, sh4_context_mem_operand(&sh4ctx.cycle_counter));
+			Cmp(w11, 0);
+			Csel(w11, wzr, w11, gt);
+			Str(w11, sh4_context_mem_operand(&sh4ctx.cycle_counter));
+		}
+	}
+
+	// DavCast: inline on-chip RAM access for the ops in ocrOps.
 	// If the address is in 7C000000-7FFFFFFF and sh4_ocrFastPtr is set, emits the access to OnChipRAM
 	// and branches to done. Otherwise falls through to the normal direct access.
 	// Clobbers x2-x4 only (the address and value registers are left untouched).
@@ -2481,7 +2569,7 @@ private:
 		const bool allocg = op.size < 8 && regalloc.IsAllocg(op.rd);
 		const bool allocf = op.size == 4 && !allocg && regalloc.IsAllocf(op.rd);
 		Label notOcr, done;
-		if (ocrBlock)
+		if (ocrOp)
 		{
 			GenOcrInline(raddr, notOcr);
 			const MemOperand omem(x3, x2);
@@ -2505,6 +2593,7 @@ private:
 		{
 			vixl::ExactAssemblyScope scope(this, 2 * kInstructionSize);
 			ubfx(x1, raddr.X(), 0, 29);
+			recordMemSite();
 			switch (op.size)
 			{
 			case 1:
@@ -2529,7 +2618,7 @@ private:
 				break;
 			}
 		}
-		if (ocrBlock)
+		if (ocrOp)
 			Bind(&done);
 		if (op.size == 8)
 			host_reg_to_shil_param(op.rd, x0);
@@ -2553,8 +2642,27 @@ private:
 			shil_param_to_host_reg(op.rs2, x1);
 		else if (!allocg && !allocf)
 			shil_param_to_host_reg(op.rs2, w1);
-		Label notOcr, done;
-		if (ocrBlock)
+		Label notOcr, notSq, done;
+		if (sqOp && (op.size == 4 || op.size == 8))
+		{
+			// store queue: E0000000-E3FFFFFF -> sq_buffer at the start of the context
+			Lsr(w2, raddr, 26);
+			Cmp(w2, 0x38);
+			B(&notSq, ne);
+			And(x2, raddr.X(), 0x3f);
+			const MemOperand smem(x28, x2);
+			if (op.size == 8)
+				Str(x1, smem);
+			else if (allocg)
+				Str(regalloc.MapRegister(op.rs2), smem);
+			else if (allocf)
+				Str(regalloc.MapVRegister(op.rs2), smem);
+			else
+				Str(w1, smem);
+			B(&done);
+			Bind(&notSq);
+		}
+		if (ocrOp)
 		{
 			GenOcrInline(raddr, notOcr);
 			const MemOperand omem(x3, x2);
@@ -2578,6 +2686,7 @@ private:
 		{
 		vixl::ExactAssemblyScope scope(this, 2 * kInstructionSize);
 		ubfx(x7, raddr.X(), 0, 29);
+		recordMemSite();
 		switch (op.size)
 		{
 		case 1:
@@ -2602,7 +2711,7 @@ private:
 			break;
 		}
 		}
-		if (ocrBlock)
+		if (ocrOp || (sqOp && (op.size == 4 || op.size == 8)))
 			Bind(&done);
 	}
 
@@ -2911,7 +3020,10 @@ private:
 	std::vector<const VRegister*> call_fregs;
 	Arm64RegAlloc regalloc;
 	RuntimeBlockInfo* block = NULL;
-	bool ocrBlock = false;	// DavCast: generate inline on-chip RAM accesses (see GenOcrInline)
+	bool ocrBlock = false;	// DavCast: inline on-chip RAM / store queue accesses possible for this block
+	bool ocrOp = false;		// DavCast: current op: inline on-chip RAM access (see GenOcrInline)
+	bool sqOp = false;		// DavCast: current op: inline store queue write
+	u32 curOpIndex = 0;
 	const int read_memory_rewrite_size = 5;	// ubfx, add, ldr for fast access. calling a handler can use more than 3 depending on offset
 	const int write_memory_rewrite_size = 5; // ubfx, add, str
 	Sh4Context& sh4ctx;
@@ -3024,21 +3136,32 @@ public:
 		context.pc = (uintptr_t)::handleException;
 	}
 
-	// DavCast: a block faulted on an area 7 / P4 address (on-chip RAM is 7C000000-7FFFFFFF):
-	// discard it so that it is recompiled with inline on-chip RAM accesses (GenOcrInline).
-	// The faulting access has been rewritten already, so the current execution continues normally.
-	void markOcrBlock(u32 *code_ptr, void *faultAddress)
+	// DavCast: a direct access faulted. If it was on the area 7 / P4 range (on-chip RAM is 7C000000-7FFFFFFF)
+	// or a 32/64-bit write to the store queue range, discard the block so that it is recompiled with an
+	// inline access for that op (GenOcrInline / store queue). The faulting access has been rewritten
+	// already, so the current execution continues normally.
+	void markMemSite(u32 *code_ptr, void *faultAddress, bool is_read, u32 size)
 	{
-		if (!ocrInline() || mmu_enabled() || addrspace::ram_base == nullptr)
+		if (mmu_enabled() || addrspace::ram_base == nullptr)
 			return;
+		auto site = memOpSites.find((uintptr_t)code_ptr);
+		if (site == memOpSites.end())
+			return;
+		const u64 opKey = site->second;
+		memOpSites.erase(site);
 		const u8 *fault = (const u8 *)faultAddress;
 		if (fault < addrspace::ram_base || fault >= addrspace::ram_base + 0x20000000)
 			return;
 		const u32 phys = (u32)(fault - addrspace::ram_base);
-		if (phys < 0x1C000000)
+		bool added = false;
+		if (phys >= 0x1C000000 && ocrInline())
+			added = ocrOps.insert(opKey).second;
+		else if (!is_read && phys < 0x04000000 && (size == 4 || size == 8) && sqInline())
+			added = sqOps.insert(opKey).second;
+		if (!added)
 			return;
 		RuntimeBlockInfoPtr blk = bm_GetBlock((void *)CC_RW2RX(code_ptr));
-		if (blk && ocrBlocks.insert(blk->vaddr).second)
+		if (blk && blk->vaddr == (u32)(opKey >> 16))
 			bm_DiscardBlock(blk.get());
 	}
 
@@ -3138,7 +3261,7 @@ public:
 			assembler->Finalize(true);
 			delete assembler;
 			context.pc = (uintptr_t)CC_RW2RX(code_rewrite);
-			markOcrBlock(code_ptr, faultAddress);
+			markMemSite(code_ptr, faultAddress, is_read, size);
 			jitWriteProtect(*codeBuffer, true);
 
 			return true;
