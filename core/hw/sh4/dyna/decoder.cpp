@@ -133,11 +133,16 @@ static bool dec_superblockSafe(u32 pc)
 	return true;
 }
 
+static bool dec_canSideExit(u32 target)
+{
+	return superblocks() && !mmu_enabled() && sideExits < MaxSideExits && target != NullAddress
+			&& blk->oplist.size() < BLOCK_MAX_SH_OPS_SOFT / 2;
+}
+
 // Returns true if the conditional branch is turned into a side exit (decoding continues)
 static bool dec_sideExit(u32 target, u32 cond, bool delaySlot)
 {
-	if (!superblocks() || mmu_enabled() || sideExits >= MaxSideExits || target == NullAddress
-			|| blk->oplist.size() >= BLOCK_MAX_SH_OPS_SOFT / 2)
+	if (!dec_canSideExit(target))
 		return false;
 	if (!delaySlot)
 	{
@@ -145,7 +150,10 @@ static bool dec_sideExit(u32 target, u32 cond, bool delaySlot)
 	}
 	else
 	{
-		// the side exit is emitted after the delay slot instruction, the condition was saved in pc_dyn
+		// Save T in pc_dyn before the delay slot (that may change T). Not with shop_jcond: the optimizer
+		// takes a constant jcond as the end of the block.
+		Emit(shop_mov32, mk_reg(reg_pc_dyn), mk_reg(reg_sr_T));
+		// the side exit is emitted after the delay slot instruction
 		pendingSideExit = true;
 		pendingSideExitTarget = target;
 		pendingSideExitCond = cond;
@@ -184,14 +192,10 @@ sh4dec(i1000_1011_iiii_iiii)
 //bf.s <bdisp8>
 sh4dec(i1000_1111_iiii_iiii)
 {
-	const bool had_jcond = blk->has_jcond;
+	if (dec_sideExit(dec_jump_simm8(op), 0, true))
+		return;
 	blk->has_jcond=true;
 	Emit(shop_jcond,reg_pc_dyn,reg_sr_T);
-	if (dec_sideExit(dec_jump_simm8(op), 0, true))
-	{
-		blk->has_jcond = had_jcond;
-		return;
-	}
 	dec_End(dec_jump_simm8(op),BET_Cond_0,true);
 }
 //bt <bdisp8>
@@ -204,14 +208,10 @@ sh4dec(i1000_1001_iiii_iiii)
 //bt.s <bdisp8>
 sh4dec(i1000_1101_iiii_iiii)
 {
-	const bool had_jcond = blk->has_jcond;
+	if (dec_sideExit(dec_jump_simm8(op), 1, true))
+		return;
 	blk->has_jcond=true;
 	Emit(shop_jcond,reg_pc_dyn,reg_sr_T);
-	if (dec_sideExit(dec_jump_simm8(op), 1, true))
-	{
-		blk->has_jcond = had_jcond;
-		return;
-	}
 	dec_End(dec_jump_simm8(op),BET_Cond_1,true);
 }
 //bra <bdisp12>
