@@ -29,8 +29,11 @@ namespace blockmap
 void onMainloop(const void *start, const void *end);
 // Called after a block has been compiled
 void onBlock(const RuntimeBlockInfo *block, const void *rxCode);
+// Names a location in the main loop / stubs: "L <address> <name>" lines
+void onLabel(const void *rx, const char *name);
 #else
 inline void onMainloop(const void *, const void *) {}
 inline void onBlock(const RuntimeBlockInfo *, const void *) {}
+inline void onLabel(const void *, const char *) {}
 #endif
 }

@@ -40,6 +40,7 @@ static FILE *mapFile()
 		FILE *f = envEnabled("DAVCAST_DIAG_BLOCKMAP") ? fopen(MAP_PATH, "w") : nullptr;
 		if (f != nullptr)
 			fprintf(f, "# M <mainloop_start> <mainloop_end>\n"
+					"# L <address> <label in the main loop / stubs>\n"
 					"# B <rx_start> <rx_end> <guest_pc> <guest_ops> <shil_ops> <readm_const> <readm_reg> <writem_const> <writem_reg>"
 					" <fpu> <helper> <ifb> <block_type> <temp> <helper_names>\n");
 		return f;
@@ -98,6 +99,15 @@ void onMainloop(const void *start, const void *end)
 	if (f == nullptr)
 		return;
 	fprintf(f, "M %016llx %016llx\n", (unsigned long long)(uintptr_t)start, (unsigned long long)(uintptr_t)end);
+	fflush(f);
+}
+
+void onLabel(const void *rx, const char *name)
+{
+	FILE *f = mapFile();
+	if (f == nullptr)
+		return;
+	fprintf(f, "L %016llx %s\n", (unsigned long long)(uintptr_t)rx, name);
 	fflush(f);
 }
 

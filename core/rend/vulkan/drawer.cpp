@@ -441,6 +441,14 @@ bool Drawer::Draw(const Texture *fogTexture, const Texture *paletteTexture)
 	// Upload vertex and index buffers
 	VertexShaderUniforms vtxUniforms;
 	vtxUniforms.ndcMat = matrices.GetNormalMatrix();
+	{
+		// DavCast: vertex depth scale (see vertexDepth()), same sanitizing as the gles renderer
+		float maxZ = rendContext->fZ_max;
+		if ((s32&)maxZ < 0 || (u32&)maxZ > 0x49800000)
+			maxZ = 10 * 1024;
+		maxZ = maxZ * 1.001f / config::ExtraDepthScale;
+		vtxUniforms.depthScale = glm::vec4(maxZ > 0 ? 1.f / maxZ : 1.f, 0.f, 0.f, 0.f);
+	}
 
 	UploadMainBuffer(vtxUniforms, fragUniforms);
 

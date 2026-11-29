@@ -27,6 +27,7 @@ static const char VertexShaderSource[] = R"(
 layout (std140, set = 0, binding = 0) uniform VertexShaderUniforms
 {
 	mat4 ndcMat;
+	vec4 depthScale;
 } uniformBuffer;
 
 layout (location = 0) in vec4         in_pos;
@@ -56,7 +57,11 @@ void main()
 #if DIV_POS_Z != 1
 	vtx_uv.xy *= vpos.z;
 	vpos.w = 1.0;
+#if VTX_DEPTH == 1
+	vpos.z = vpos.z * uniformBuffer.depthScale.x;
+#else
 	vpos.z = 0.0;
+#endif
 #endif
 	gl_Position = vpos;
 }
@@ -293,7 +298,7 @@ void main()
 #else
 	highp float w = 100000.0 * vtx_uv.z;
 #endif
-#if EARLY_TESTS == 0
+#if EARLY_TESTS == 0 && VTX_DEPTH == 0
 	gl_FragDepth = log2(1.0 + max(w, -0.999999)) / 34.0;
 #endif
 
@@ -316,6 +321,7 @@ extern const char ModVolVertexShaderSource[] = R"(
 layout (std140, set = 0, binding = 0) uniform VertexShaderUniforms
 {
 	mat4 ndcMat;
+	vec4 depthScale;
 } uniformBuffer;
 
 layout (location = 0) in vec4 in_pos;
@@ -331,7 +337,11 @@ void main()
 #else
 	depth = vpos.z;
 	vpos.w = 1.0;
+#if VTX_DEPTH == 1
+	vpos.z = vpos.z * uniformBuffer.depthScale.x;
+#else
 	vpos.z = 0.0;
+#endif
 #endif
 	gl_Position = vpos;
 }
@@ -353,7 +363,9 @@ void main()
 #else
 	highp float w = 100000.0 * depth;
 #endif
+#if VTX_DEPTH == 0
 	gl_FragDepth = log2(1.0 + max(w, -0.999999)) / 34.0;
+#endif
 	FragColor = vec4(0.0, 0.0, 0.0, pushConstants.sp_ShaderColor);
 }
 )";
@@ -632,6 +644,7 @@ static const char N2VertexShaderSource[] = R"(
 layout (std140, set = 0, binding = 0) uniform VertexShaderUniforms
 {
 	mat4 ndcMat;
+	vec4 depthScale;
 } uniformBuffer;
 
 layout (location = 0) in vec4         in_pos;
@@ -689,6 +702,7 @@ extern const char N2ModVolVertexShaderSource[] = R"(
 layout (std140, set = 0, binding = 0) uniform VertexShaderUniforms
 {
 	mat4 ndcMat;
+	vec4 depthScale;
 } uniformBuffer;
 
 layout (std140, set = 1, binding = 2) uniform N2VertexShaderUniforms
@@ -727,6 +741,15 @@ void main()
 }
 )";
 
+bool vertexDepth(bool divPosZ)
+{
+	static const bool envFragDepth = [] {
+		const char *env = getenv("DAVCAST_FRAGDEPTH");
+		return env != nullptr && env[0] == '1';
+	}();
+	return !envFragDepth && !divPosZ && !settings.platform.isNaomi2();
+}
+
 vk::UniqueShaderModule ShaderManager::compileShader(const VertexShaderParams& params)
 {
 	VulkanSource src;
@@ -734,6 +757,7 @@ vk::UniqueShaderModule ShaderManager::compileShader(const VertexShaderParams& pa
 	{
 		src.addConstant("pp_Gouraud", (int)params.gouraud)
 				.addConstant("DIV_POS_Z", (int)params.divPosZ)
+				.addConstant("VTX_DEPTH", (int)vertexDepth(params.divPosZ))
 				.addSource(GouraudSource)
 				.addSource(VertexShaderSource);
 	}
@@ -767,6 +791,7 @@ vk::UniqueShaderModule ShaderManager::compileShader(const FragmentShaderParams& 
 		.addConstant("DIV_POS_Z", (int)params.divPosZ)
 		.addConstant("DITHERING", (int)params.dithering)
 		.addConstant("EARLY_TESTS", (int)params.earlyTests)
+		.addConstant("VTX_DEPTH", (int)vertexDepth(params.divPosZ))
 		.addSource(GouraudSource)
 		.addSource(FragmentShaderTop)
 		.addSource(FragmentShaderCommon)
@@ -778,6 +803,7 @@ vk::UniqueShaderModule ShaderManager::compileShader(const ModVolShaderParams& pa
 {
 	return ShaderCompiler::Compile(vk::ShaderStageFlagBits::eVertex,
 			VulkanSource().addConstant("DIV_POS_Z", (int)params.divPosZ)
+				.addConstant("VTX_DEPTH", (int)(!params.naomi2 && vertexDepth(params.divPosZ)))
 				.addSource(params.naomi2 ? N2ModVolVertexShaderSource : ModVolVertexShaderSource).generate());
 }
 
@@ -785,6 +811,7 @@ vk::UniqueShaderModule ShaderManager::compileModVolFragmentShader(bool divPosZ)
 {
 	return ShaderCompiler::Compile(vk::ShaderStageFlagBits::eFragment,
 			VulkanSource().addConstant("DIV_POS_Z", (int)divPosZ)
+				.addConstant("VTX_DEPTH", (int)vertexDepth(divPosZ))
 				.addSource(ModVolFragmentShaderSource).generate());
 }
 

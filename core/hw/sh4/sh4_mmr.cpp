@@ -566,6 +566,14 @@ u8 *sh4_onChipRam() {
 	return OnChipRAM.data();
 }
 
+// DavCast: OnChipRAM when it can be accessed with the OIX=0 mapping (ORA=1, OIX=0), else nullptr.
+// Read by the inline on-chip RAM accesses of the arm64 dynarec.
+u8 *sh4_ocrFastPtr;
+
+void sh4_updateOcrFastPtr() {
+	sh4_ocrFastPtr = CCN_CCR.ORA == 1 && CCN_CCR.OIX == 0 ? OnChipRAM.data() : nullptr;
+}
+
 template <class T>
 T DYNACALL ReadMem_area7_OCR(u32 addr)
 {
@@ -620,6 +628,7 @@ void sh4_mmr_reset(bool hard)
 
 	MMU_reset();
 	memset(p_sh4rcb->cntx.sq_buffer, 0, sizeof(p_sh4rcb->cntx.sq_buffer));
+	sh4_updateOcrFastPtr();
 }
 
 void sh4_mmr_term()
@@ -722,6 +731,7 @@ void deserialize(Deserializer& deser)
 		deser.skip<int>();		// do_sqw index
 	CCN_QACR_write<0>(0, CCN_QACR0.reg_data);
 	CCN_QACR_write<1>(0, CCN_QACR1.reg_data);
+	sh4_updateOcrFastPtr();
 
 	deser >> (*p_sh4rcb).cntx;
 	if (deser.version() >= Deserializer::V19 && deser.version() < Deserializer::V21)

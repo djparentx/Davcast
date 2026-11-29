@@ -79,6 +79,7 @@ static void CCN_CCR_write(u32 addr, u32 value)
 	}
 
 	CCN_CCR=temp;
+	sh4_updateOcrFastPtr();
 }
 
 static u32 CPU_VERSION_read(u32 addr)

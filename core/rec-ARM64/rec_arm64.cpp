@@ -25,6 +25,7 @@
 #include <unistd.h>
 #endif
 #include <map>
+#include <set>
 
 #include <aarch64/macro-assembler-aarch64.h>
 using namespace vixl::aarch64;
@@ -125,6 +126,99 @@ static bool ocrFast()
 		return env == nullptr || env[0] != '0';
 	}();
 	return value;
+}
+
+// DAVCAST_OCR_INLINE=0: no inline on-chip RAM accesses in the blocks
+static bool ocrInline()
+{
+	static const bool value = [] {
+		const char *env = getenv("DAVCAST_OCR_INLINE");
+		return ocrFast() && (env == nullptr || env[0] != '0');
+	}();
+	return value;
+}
+// Blocks (vaddr) that accessed the area 7 / P4 range: recompiled with inline on-chip RAM accesses
+static std::set<u32> ocrBlocks;
+
+// DAVCAST_JDYN_CACHE=0: dynamic jumps, calls and returns always use the block table lookup
+static bool jdynCache()
+{
+	static const bool value = [] {
+		const char *env = getenv("DAVCAST_JDYN_CACHE");
+		return env == nullptr || env[0] != '0';
+	}();
+	return value;
+}
+
+static std::vector<std::pair<const void *, const char *>> mainloopLabels;
+
+// DavCast: polling loop made of a single block that branches to itself, reads memory but writes none,
+// and carries no register state from one pass to the next (no register is both read before being
+// written and written). Nothing it reads can change before the end of the timeslice except through
+// other threads, so the rest of the timeslice is consumed at once instead of spinning.
+// DAVCAST_IDLESKIP2=0 disables it.
+static bool isIdleSpin(const RuntimeBlockInfo *block)
+{
+	static const bool enabled = [] {
+		const char *env = getenv("DAVCAST_IDLESKIP2");
+		return env == nullptr || env[0] != '0';
+	}();
+	if (!enabled || mmu_enabled())
+		return false;
+	if ((block->BlockType != BET_Cond_0 && block->BlockType != BET_Cond_1) || block->BranchBlock != block->vaddr)
+		return false;
+	if (block->oplist.empty() || block->oplist.size() > 16)
+		return false;
+	std::set<u32> written, liveIn;
+	auto readParam = [&](const shil_param& p) {
+		if (!p.is_reg())
+			return;
+		for (u32 k = 0; k < p.count(); k++)
+			if (written.count(p._reg + k) == 0)
+				liveIn.insert(p._reg + k);
+	};
+	auto writeParam = [&](const shil_param& p) {
+		if (!p.is_reg())
+			return;
+		for (u32 k = 0; k < p.count(); k++)
+			written.insert(p._reg + k);
+	};
+	for (const shil_opcode& op : block->oplist)
+	{
+		switch (op.op)
+		{
+		case shop_readm:
+		case shop_ext_s8:
+		case shop_ext_s16:
+		case shop_test:
+		case shop_mov32:
+		case shop_add:
+		case shop_sub:
+		case shop_and:
+		case shop_or:
+		case shop_xor:
+		case shop_shl:
+		case shop_shr:
+		case shop_seteq:
+		case shop_setge:
+		case shop_setgt:
+		case shop_setae:
+		case shop_setab:
+		case shop_jcond:
+			break;
+		default:
+			return false;
+		}
+		readParam(op.rs1);
+		readParam(op.rs2);
+		readParam(op.rs3);
+		writeParam(op.rd);
+		writeParam(op.rd2);
+	}
+	for (u32 r : liveIn)
+		if (written.count(r) != 0)
+			return false;
+	return true;
 }
 
 static void jitWriteProtect(Sh4CodeBuffer &codeBuffer, bool enable)
@@ -311,6 +405,10 @@ public:
 		//printf("REC-ARM64 compiling %08x\n", block->addr);
 		jitWriteProtect(codeBuffer, false);
 		this->block = block;
+		ocrBlock = !mmu_enabled() && ocrInline() && ocrBlocks.count(block->vaddr) != 0;
+		block->idleSpin = isIdleSpin(block);
+		if (block->idleSpin)
+			INFO_LOG(DYNAREC, "Idle spin loop at %08x", block->vaddr);
 		CheckBlock(force_checks, block);
 		
 		// run register allocator
@@ -1354,6 +1452,23 @@ public:
 				Label branch_not_taken;
 
 				B(ne, &branch_not_taken);
+				if (block->idleSpin)
+				{
+					// DavCast: polling loop branching to itself: consume the rest of the timeslice
+					// (cycle counter = min(counter, 0)), the next pass calls the scheduler
+					if (ccInReg)
+					{
+						Cmp(w18, 0);
+						Csel(w18, wzr, w18, gt);
+					}
+					else
+					{
+						Ldr(w11, sh4_context_mem_operand(&sh4ctx.cycle_counter));
+						Cmp(w11, 0);
+						Csel(w11, wzr, w11, gt);
+						Str(w11, sh4_context_mem_operand(&sh4ctx.cycle_counter));
+					}
+				}
 #ifndef NO_BLOCK_LINKING
 				if (block->pBranchBlock != NULL)
 				{
@@ -1420,24 +1535,45 @@ public:
 			// next_pc = *jdyn;
 
 			Str(w29, sh4_context_mem_operand(&sh4ctx.pc));
-			if (!mmu_enabled() && sh4ctx.CpuRunning)
 			{
+				// DavCast: fixed size so that the block end can be relinked in place
+				constexpr int DynEndSize = 8 * 4;
 				ptrdiff_t start = GetBuffer()->GetCursorOffset();
-				// TODO Call no_update instead (and check CpuRunning less frequently?)
-				Sub(x2, x28, offsetof(Sh4RCB, cntx));	// 3 ops
-				if (RAM_SIZE == 32_MB)
-					Ubfx(w1, w29, 1, 24);
+				if (!mmu_enabled() && sh4ctx.CpuRunning && jdynCache() && block->pBranchBlock != nullptr)
+				{
+					// monomorphic cache: same target as the first time -> direct branch,
+					// else rdv_LinkBlock switches this block to the table lookup (relink_data = 1)
+					Label miss;
+					Mov_2ops(w1, block->pBranchBlock->vaddr);
+					Cmp(w29, w1);
+					B(&miss, ne);
+					GenBranch((DynaCode *)block->pBranchBlock->code);
+					Bind(&miss);
+					GenCall(linkBlockGenericStub);
+				}
+				else if (!mmu_enabled() && sh4ctx.CpuRunning && jdynCache() && block->relink_data == 0)
+				{
+					// first execution: rdv_LinkBlock records the target
+					GenCall(linkBlockGenericStub);
+				}
+				else if (!mmu_enabled() && sh4ctx.CpuRunning)
+				{
+					// TODO Call no_update instead (and check CpuRunning less frequently?)
+					Sub(x2, x28, offsetof(Sh4RCB, cntx));	// 3 ops
+					if (RAM_SIZE == 32_MB)
+						Ubfx(w1, w29, 1, 24);
+					else
+						Ubfx(w1, w29, 1, 23);
+					Ldr(x15, MemOperand(x2, x1, LSL, 3));	// Get block entry point
+					Br(x15);
+				}
 				else
-					Ubfx(w1, w29, 1, 23);
-				Ldr(x15, MemOperand(x2, x1, LSL, 3));	// Get block entry point
-				Br(x15);
-				// sadly no any easy way to check this at compile time
-				verify(GetBuffer()->GetCursorOffset() - start == 6 * 4);
-			}
-			else
-			{
-				GenBranch(arm64_no_update);
-				for (int i = 0 ; i < 5; i++)
+				{
+					GenBranch(arm64_no_update);
+				}
+				ptrdiff_t used = GetBuffer()->GetCursorOffset() - start;
+				verify(used <= DynEndSize);
+				for (; used < DynEndSize; used += 4)
 					Nop();
 			}
 
@@ -1507,8 +1643,15 @@ public:
 #endif
 	}
 
+	// DavCast: diagnostics, names of main loop locations written to the block map
+	void MarkLabel(const char *name)
+	{
+		mainloopLabels.emplace_back((const void *)CC_RW2RX(GetCursorAddress<uintptr_t>()), name);
+	}
+
 	void GenMainloop()
 	{
+		mainloopLabels.clear();
 		Label no_update;
 		Label intc_sched;
 		Label end_mainloop;
@@ -1517,11 +1660,13 @@ public:
 
 		// int arm64_intc_sched(u32 pc, int cycle_counter)
 		arm64_intc_sched = GetCursorAddress<DynaCode *>();
+		MarkLabel("intc_sched_entry");
 		verify((void *)arm64_intc_sched == codeBuffer.getBase());
 		B(&intc_sched);
 
 		// Not yet compiled block stub
 		// WARNING: this function must be at a fixed address, or transitioning to mmu will fail (switch)
+		MarkLabel("failed_to_find_block");
 		rdv_SetFailedToFindBlockHandler((void (*)())CC_RW2RX(GetCursorAddress<uintptr_t>()));
 		if (mmu_enabled())
 		{
@@ -1538,6 +1683,7 @@ public:
 		// void mainloop(void *context)
 		//
 		mainloop = (void (*)(void *))CC_RW2RX(GetCursorAddress<uintptr_t>());
+		MarkLabel("mainloop");
 		// For stack unwinding purposes, we pretend that the entire code block is just one function, with the same
 		// unwinding instructions everywhere. This isn't true until the end of the following prolog, but exceptions
 		// can only be thrown by called functions so this is good enough.
@@ -1610,6 +1756,7 @@ public:
 		// void arm64_no_update()
 		//
 		Bind(&no_update);				// next_pc _MUST_ be on w29
+		MarkLabel("no_update");
 
 		Ldr(w0, MemOperand(x28, offsetof(Sh4Context, CpuRunning)));
 		Cbz(w0, &end_mainloop);
@@ -1632,6 +1779,7 @@ public:
 		Br(x0);
 
 		Bind(&end_mainloop);
+		MarkLabel("end_mainloop");
 		ccSave();
 		if (mmu_enabled())
 			// Pop context
@@ -1653,6 +1801,7 @@ public:
 		// int arm64_intc_sched(u32 pc, u32 cycle_counter)
 		//
 		Bind(&intc_sched);	// w0 is pc, w1 is cycle_counter (DavCast: in w18 if ccInReg, updated on return)
+		MarkLabel("intc_sched");
 
 		Str(w0, sh4_context_mem_operand(&sh4ctx.pc));
 		// Add timeslice to cycle counter
@@ -1677,6 +1826,7 @@ public:
 		Ret();
 
 		Bind(&do_interrupts);
+		MarkLabel("do_interrupts");
 		Ldr(w29, sh4_context_mem_operand(&sh4ctx.pc));
 		B(&no_update);
 
@@ -1685,6 +1835,7 @@ public:
 		//
 		Label handleExceptionLabel;
 		Bind(&handleExceptionLabel);
+		MarkLabel("handle_exception");
 		if (mmu_enabled())
 		{
 			Ldr(x0, reinterpret_cast<uintptr_t>(&jmp_stack));
@@ -1696,6 +1847,7 @@ public:
 		// MMU Block check: SR.FD == 1 (FPU enabled)
 		// w0: vaddr
 		checkBlockFpu = GetCursorAddress<DynaCode *>();
+		MarkLabel("check_block_fpu");
 		Label fpu_enabled;
 		Ldr(w10, sh4_context_mem_operand(&sh4ctx.sr.status));
 		Tbz(w10, 15, &fpu_enabled);			// test SR.FD bit
@@ -1710,6 +1862,7 @@ public:
 		// MMU Block check: pc == vaddr
 		// w0: vaddr, w1: addr
 		checkBlockAddr = GetCursorAddress<DynaCode *>();
+		MarkLabel("check_block_addr");
 		Ldr(w2, sh4_context_mem_operand(&sh4ctx.pc));
 		Cmp(w2, w0);
 		Mov(w0, w1);
@@ -1720,6 +1873,7 @@ public:
 		// Block check fail
 		// w0: addr
 		Bind(&blockCheckFailLabel);
+		MarkLabel("block_check_fail");
 		GenCallRuntime(rdv_BlockCheckFail);
 		if (mmu_enabled())
 		{
@@ -1733,18 +1887,22 @@ public:
 
 		// Block linking stubs
 		linkBlockBranchStub = GetCursorAddress<DynaCode *>();
+		MarkLabel("link_block_branch");
 		Label linkBlockShared;
 		Mov(w1, 1);
 		B(&linkBlockShared);
 
 		linkBlockNextStub = GetCursorAddress<DynaCode *>();
+		MarkLabel("link_block_next");
 		Mov(w1, 0);
 		B(&linkBlockShared);
 
 		linkBlockGenericStub = GetCursorAddress<DynaCode *>();
+		MarkLabel("link_block_generic");
 		Mov(w1, w29);	// djump/pc -> in case we need it ..
 
 		Bind(&linkBlockShared);
+		MarkLabel("link_block_shared");
 		Sub(x0, lr, 4);	// go before the call
 		GenCallRuntime(rdv_LinkBlock);	// returns an RX addr
 		Br(x0);
@@ -1752,6 +1910,7 @@ public:
 		// Store Queue write handlers
 		Label writeStoreQueue32Label;
 		Bind(&writeStoreQueue32Label);
+		MarkLabel("write_sq32");
 		{
 			Label notSq;
 			Lsr(x7, x0, 26);
@@ -1767,6 +1926,7 @@ public:
 
 		Label writeStoreQueue64Label;
 		Bind(&writeStoreQueue64Label);
+		MarkLabel("write_sq64");
 		{
 			Label notSq;
 			Lsr(x7, x0, 26);
@@ -1786,29 +1946,37 @@ public:
 		Label readMemorySlowLabel[4];
 		Label writeMemorySlowLabel[4];
 		Bind(&readMemorySlowLabel[0]);
+		MarkLabel("read8_slow");
 		GenOcrFastPath(true, 1);
 		GenStubTailCall(addrspace::read8SX32);
 		Bind(&readMemorySlowLabel[1]);
+		MarkLabel("read16_slow");
 		GenOcrFastPath(true, 2);
 		GenStubTailCall(addrspace::read16SX32);
 		Bind(&readMemorySlowLabel[2]);
+		MarkLabel("read32_slow");
 		GenOcrFastPath(true, 4);
 		GenStubTailCall(addrspace::read32);
 		Bind(&readMemorySlowLabel[3]);
+		MarkLabel("read64_slow");
 		GenOcrFastPath(true, 8);
 		GenStubTailCall(addrspace::read64);
 		Bind(&writeMemorySlowLabel[0]);
+		MarkLabel("write8_slow");
 		Uxtb(w1, w1);
 		GenOcrFastPath(false, 1);
 		GenStubTailCall(addrspace::write8);
 		Bind(&writeMemorySlowLabel[1]);
+		MarkLabel("write16_slow");
 		Uxth(w1, w1);
 		GenOcrFastPath(false, 2);
 		GenStubTailCall(addrspace::write16);
 		Bind(&writeMemorySlowLabel[2]);
+		MarkLabel("write32_slow");
 		GenOcrFastPath(false, 4);
 		GenStubTailCall(addrspace::write32);
 		Bind(&writeMemorySlowLabel[3]);
+		MarkLabel("write64_slow");
 		GenOcrFastPath(false, 8);
 		GenStubTailCall(addrspace::write64);
 
@@ -1819,6 +1987,7 @@ public:
 		static const Register valueRegs[DirectRegCount] = { w1, w19, w20, w21, w22, w23, w24, w25, w26 };
 		static const VRegister valueFRegs[DirectValueCount - DirectRegCount] = { vixl::aarch64::s8, vixl::aarch64::s9, vixl::aarch64::s10, vixl::aarch64::s11, vixl::aarch64::s12, vixl::aarch64::s13, vixl::aarch64::s14, vixl::aarch64::s15 };
 		memset(readDirectStub, 0, sizeof(readDirectStub));
+		MarkLabel("direct_stubs");
 		memset(writeDirectStub, 0, sizeof(writeDirectStub));
 		for (int a = 0; a < DirectRegCount; a++)
 		{
@@ -2281,6 +2450,23 @@ private:
 		return true;
 	}
 
+	// DavCast: inline on-chip RAM access for the blocks in ocrBlocks.
+	// If the address is in 7C000000-7FFFFFFF and sh4_ocrFastPtr is set, emits the access to OnChipRAM
+	// and branches to done. Otherwise falls through to the normal direct access.
+	// Clobbers x2-x4 only (the address and value registers are left untouched).
+	void GenOcrInline(const Register& raddr, Label& notOcr)
+	{
+		Lsr(w2, raddr, 26);
+		Cmp(w2, 0x1f);
+		B(&notOcr, ne);
+		Mov(x3, reinterpret_cast<uintptr_t>(&sh4_ocrFastPtr));
+		Ldr(x3, MemOperand(x3));
+		Cbz(x3, &notOcr);
+		And(w4, raddr, 0xfff);
+		Ubfx(w2, raddr, 13, 1);
+		Orr(w2, w4, Operand(w2, LSL, 12));
+	}
+
 	// DavCast: direct memory read without mmu, from and to the allocated registers.
 	//     ubfx x1, xAddr, #0, #29
 	//     ldr  wDst/sDst, [x27, x1]
@@ -2294,6 +2480,28 @@ private:
 		const MemOperand mem(x27, x1);
 		const bool allocg = op.size < 8 && regalloc.IsAllocg(op.rd);
 		const bool allocf = op.size == 4 && !allocg && regalloc.IsAllocf(op.rd);
+		Label notOcr, done;
+		if (ocrBlock)
+		{
+			GenOcrInline(raddr, notOcr);
+			const MemOperand omem(x3, x2);
+			switch (op.size)
+			{
+			case 1: Ldrsb(allocg ? regalloc.MapRegister(op.rd) : w0, omem); break;
+			case 2: Ldrsh(allocg ? regalloc.MapRegister(op.rd) : w0, omem); break;
+			case 4:
+				if (allocg)
+					Ldr(regalloc.MapRegister(op.rd), omem);
+				else if (allocf)
+					Ldr(regalloc.MapVRegister(op.rd), omem);
+				else
+					Ldr(w0, omem);
+				break;
+			default: Ldr(x0, omem); break;
+			}
+			B(&done);
+			Bind(&notOcr);
+		}
 		{
 			vixl::ExactAssemblyScope scope(this, 2 * kInstructionSize);
 			ubfx(x1, raddr.X(), 0, 29);
@@ -2321,6 +2529,8 @@ private:
 				break;
 			}
 		}
+		if (ocrBlock)
+			Bind(&done);
 		if (op.size == 8)
 			host_reg_to_shil_param(op.rd, x0);
 		else if (!allocg && !allocf)
@@ -2343,6 +2553,29 @@ private:
 			shil_param_to_host_reg(op.rs2, x1);
 		else if (!allocg && !allocf)
 			shil_param_to_host_reg(op.rs2, w1);
+		Label notOcr, done;
+		if (ocrBlock)
+		{
+			GenOcrInline(raddr, notOcr);
+			const MemOperand omem(x3, x2);
+			switch (op.size)
+			{
+			case 1: Strb(allocg ? regalloc.MapRegister(op.rs2) : w1, omem); break;
+			case 2: Strh(allocg ? regalloc.MapRegister(op.rs2) : w1, omem); break;
+			case 4:
+				if (allocg)
+					Str(regalloc.MapRegister(op.rs2), omem);
+				else if (allocf)
+					Str(regalloc.MapVRegister(op.rs2), omem);
+				else
+					Str(w1, omem);
+				break;
+			default: Str(x1, omem); break;
+			}
+			B(&done);
+			Bind(&notOcr);
+		}
+		{
 		vixl::ExactAssemblyScope scope(this, 2 * kInstructionSize);
 		ubfx(x7, raddr.X(), 0, 29);
 		switch (op.size)
@@ -2368,6 +2601,9 @@ private:
 			die("1..8 bytes");
 			break;
 		}
+		}
+		if (ocrBlock)
+			Bind(&done);
 	}
 
 	void GenWriteMemory(const shil_opcode& op, size_t opid, bool optimise)
@@ -2675,6 +2911,7 @@ private:
 	std::vector<const VRegister*> call_fregs;
 	Arm64RegAlloc regalloc;
 	RuntimeBlockInfo* block = NULL;
+	bool ocrBlock = false;	// DavCast: generate inline on-chip RAM accesses (see GenOcrInline)
 	const int read_memory_rewrite_size = 5;	// ubfx, add, ldr for fast access. calling a handler can use more than 3 depending on offset
 	const int write_memory_rewrite_size = 5; // ubfx, add, str
 	Sh4Context& sh4ctx;
@@ -2772,6 +3009,8 @@ public:
 		compiler = nullptr;
 		jitWriteProtect(*codeBuffer, true);
 		blockmap::onMainloop(mainloopStart, CC_RW2RX(codeBuffer->get()));
+		for (const auto& label : mainloopLabels)
+			blockmap::onLabel(label.first, label.second);
 	}
 
 	RuntimeBlockInfo* allocateBlock() override
@@ -2783,6 +3022,24 @@ public:
 	void handleException(host_context_t &context) override
 	{
 		context.pc = (uintptr_t)::handleException;
+	}
+
+	// DavCast: a block faulted on an area 7 / P4 address (on-chip RAM is 7C000000-7FFFFFFF):
+	// discard it so that it is recompiled with inline on-chip RAM accesses (GenOcrInline).
+	// The faulting access has been rewritten already, so the current execution continues normally.
+	void markOcrBlock(u32 *code_ptr, void *faultAddress)
+	{
+		if (!ocrInline() || mmu_enabled() || addrspace::ram_base == nullptr)
+			return;
+		const u8 *fault = (const u8 *)faultAddress;
+		if (fault < addrspace::ram_base || fault >= addrspace::ram_base + 0x20000000)
+			return;
+		const u32 phys = (u32)(fault - addrspace::ram_base);
+		if (phys < 0x1C000000)
+			return;
+		RuntimeBlockInfoPtr blk = bm_GetBlock((void *)CC_RW2RX(code_ptr));
+		if (blk && ocrBlocks.insert(blk->vaddr).second)
+			bm_DiscardBlock(blk.get());
 	}
 
 	bool rewrite(host_context_t &context, void *faultAddress) override
@@ -2881,6 +3138,7 @@ public:
 			assembler->Finalize(true);
 			delete assembler;
 			context.pc = (uintptr_t)CC_RW2RX(code_rewrite);
+			markOcrBlock(code_ptr, faultAddress);
 			jitWriteProtect(*codeBuffer, true);
 
 			return true;

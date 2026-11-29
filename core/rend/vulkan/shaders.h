@@ -77,7 +77,13 @@ struct ModVolShaderParams
 struct VertexShaderUniforms
 {
 	glm::mat4 ndcMat;
+	glm::vec4 depthScale;	// DavCast: x = 1 / max z (vertex depth, see vertexDepth())
 };
+
+// DavCast: depth written by the vertex shader (z / max z, linear in screen space like the dreamcast 1/w)
+// instead of gl_FragDepth, so that early depth/stencil tests work.
+// Not with native depth interpolation or naomi2. DAVCAST_FRAGDEPTH=1: always gl_FragDepth.
+bool vertexDepth(bool divPosZ);
 
 // std140 alignment required
 struct FragmentShaderUniforms
