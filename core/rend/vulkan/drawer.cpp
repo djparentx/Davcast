@@ -294,11 +294,44 @@ void Drawer::DrawModVols(const vk::CommandBuffer& cmdBuffer, int first, int coun
 			const std::vector<PolyParam>& polys = pass == 0 ? rendContext->global_param_op : rendContext->global_param_pt;
 			u32 polyFirst = pass == 0 ? opFirst : ptFirst;
 			u32 polyLast = pass == 0 ? opLast : ptLast;
+			// true if area1 would produce the same pixels as area0 (no redraw needed)
+			auto sameAsArea0 = [&](const PolyParam& p) {
+				if (p.tsp1.full != p.tsp.full || p.tcw1.full != p.tcw.full || p.texture1 != p.texture)
+					return false;
+				for (u32 k = p.first; k < p.first + p.count; k++)
+				{
+					u32 id = rendContext->idx[k];
+					if (id == (u32)-1)
+						continue;
+					const Vertex& vtx = rendContext->verts[id];
+					if (memcmp(vtx.col, vtx.col1, 8) != 0 || vtx.u != vtx.u1 || vtx.v != vtx.v1)
+						return false;
+				}
+				return true;
+			};
+			// same area1 render state and contiguous in the index buffer: can share one draw
+			auto canMerge = [](const PolyParam& a, const PolyParam& b) {
+				return a.first + a.count == b.first
+					&& a.pcw.full == b.pcw.full && a.isp.full == b.isp.full
+					&& a.tsp1.full == b.tsp1.full && a.tcw1.full == b.tcw1.full
+					&& a.texture1 == b.texture1 && a.tileclip == b.tileclip;
+			};
 			for (u32 i = polyFirst; i < polyLast; i++)
 			{
 				const PolyParam& poly = polys[i];
-				if (poly.count <= 2 || !poly.pcw.Shadow || !poly.pcw.Volume)
+				if (poly.count <= 2 || !poly.pcw.Shadow || !poly.pcw.Volume || sameAsArea0(poly))
 					continue;
+				u32 drawCount = poly.count;
+				while (i + 1 < polyLast)
+				{
+					const PolyParam& next = polys[i + 1];
+					if (next.count <= 2 || !next.pcw.Shadow || !next.pcw.Volume
+							|| !canMerge(polys[i], next) || sameAsArea0(next))
+						break;
+					// next is contiguous with the previous poly of the run
+					drawCount += next.count;
+					i++;
+				}
 				TileClipping tileClip = SetTileClip(cmdBuffer, poly.tileclip, scissorRect);
 				float trilinearAlpha = 1.f;
 				if (poly.tsp1.FilterMode > 1 && poly.pcw.Texture && listType != ListType_Punch_Through && poly.tcw1.MipMapped == 1)
@@ -335,7 +368,7 @@ void Drawer::DrawModVols(const vk::CommandBuffer& cmdBuffer, int first, int coun
 				cmdBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, p);
 				if (poly.pcw.Texture)
 					descriptorSets.bindPerPolyDescriptorSetsArea1(cmdBuffer, poly, listType == ListType_Punch_Through);
-				cmdBuffer.drawIndexed(poly.count, 1, poly.first, 0, 0);
+				cmdBuffer.drawIndexed(drawCount, 1, poly.first, 0, 0);
 			}
 		}
 		SetTileClip(cmdBuffer, 0, scissorRect);
