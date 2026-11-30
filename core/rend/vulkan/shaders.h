@@ -52,6 +52,7 @@ struct FragmentShaderParams
 	int palette;
 	bool divPosZ;
 	bool dithering;
+	bool earlyTests;	// DavCast: early fragment tests, no gl_FragDepth write (second volume redraw)
 
 	u32 hash()
 	{
@@ -59,7 +60,8 @@ struct FragmentShaderParams
 			| ((u32)texture << 3) | ((u32)ignoreTexAlpha << 4) | (shaderInstr << 5)
 			| ((u32)offset << 7) | ((u32)fog << 8) | ((u32)gouraud << 10)
 			| ((u32)bumpmap << 11) | ((u32)clamping << 12) | ((u32)trilinear << 13)
-			| ((u32)palette << 14) | ((u32)divPosZ << 16) | ((u32)dithering << 17);
+			| ((u32)palette << 14) | ((u32)divPosZ << 16) | ((u32)dithering << 17)
+			| ((u32)earlyTests << 18);
 	}
 };
 
@@ -75,7 +77,13 @@ struct ModVolShaderParams
 struct VertexShaderUniforms
 {
 	glm::mat4 ndcMat;
+	glm::vec4 depthScale;	// DavCast: x = 1 / max z (vertex depth, see vertexDepth())
 };
+
+// DavCast: depth written by the vertex shader (z / max z, linear in screen space like the dreamcast 1/w)
+// instead of gl_FragDepth, so that early depth/stencil tests work.
+// Not with native depth interpolation or naomi2.
+bool vertexDepth(bool divPosZ);
 
 // std140 alignment required
 struct FragmentShaderUniforms
