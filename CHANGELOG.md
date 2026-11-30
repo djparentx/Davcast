@@ -8,6 +8,8 @@
 - Cycle counter kept in a register
 - Sound emulation on its own thread
 - CHD hunk cache with background read-ahead
+- Vulkan: depth is written by the vertex shader instead of per pixel, so the GPU's early depth/stencil tests work (not used for Naomi 2 or native depth interpolation)
+- 2K2 World Series Baseball: about 35% → about 57% speed (21 → about 34.5 fps); GPU wait now about zero
 
 ## Speed (WinCE / Full MMU games)
 - Direct MMU: one address window per guest ASID; main RAM pages mapped straight into it
@@ -24,6 +26,13 @@
 - Vulkan is the default renderer, with OpenGL fallback
 - Texture filtering defaults to the game's own setting
 - 16x anisotropic filtering by default
+
+## Graphics (two-volume shadows)
+- Shadows fixed in games that use two-volume shadowed polygons (e.g. 2K2 World Series Baseball): no more solid black shadows
+- Vulkan: the second volume of a shadowed opaque/punch-through polygon is drawn inside the shadow (modifier volume) pass
+- Vulkan: second-volume redraw is batched; polygons whose second volume matches the first are skipped
+- Vulkan: second volume is shaded only on shadowed, visible pixels (mark pass, then colour pass with early depth/stencil tests)
+- OpenGL: same second-volume shadow fix
 
 ## Settings
 - New toggles: Idle Loop Skip, Fast Matrix Math (Advanced)
