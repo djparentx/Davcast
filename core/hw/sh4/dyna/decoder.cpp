@@ -83,11 +83,22 @@ static void dec_DynamicSet(u32 regbase,u32 offs=0)
 		Emit(shop_jdyn,reg_pc_dyn,mk_reg((Sh4RegType)regbase),mk_imm(offs));
 }
 
+// DavCast: big blocks. A bra/bsr to a later address in the same 4K page doesn't end the block:
+// decoding continues at the target after the delay slot. Only on write protected pages (as in SetProtectedFlags):
+// a checked block would also check the skipped bytes, often data.
+static constexpr u32 MaxFollows = 4;
+static u32 followCount;
+static bool followBlocked;	// the delay slot changes SR or FPSCR
+
 static void dec_End(u32 dst, BlockEndType flags, bool delaySlot)
 {
 	state.BlockType = flags;
 	state.NextOp = delaySlot ? NDO_Delayslot : NDO_End;
 	state.DelayOp = NDO_End;
+	if (delaySlot && (flags == BET_StaticJump || flags == BET_StaticCall)
+			&& followCount < MaxFollows && dst > state.cpu.rpc + 2 && (dst >> 12) == (blk->vaddr >> 12)
+			&& IsOnRam(blk->addr) && (blk->addr & 0x1FFF0000) != 0x0c000000 && bm_IsRamPageProtected(blk->addr))
+		state.DelayOp = NDO_Follow;
 	state.JumpAddr = dst;
 	if (flags != BET_StaticCall && flags != BET_StaticJump)
 		state.NextAddr = state.cpu.rpc + 2 + (delaySlot ? 2 : 0);
@@ -958,6 +969,8 @@ bool dec_DecodeBlock(RuntimeBlockInfo* rbi,u32 max_cycles)
 	
 	blk->guest_opcodes = 0;
 	cycleCounter.reset();
+	followCount = 0;
+	followBlocked = false;
 	// If full MMU, don't allow the block to extend past the end of the current 4K page
 	u32 max_pc = mmu_enabled() ? ((state.cpu.rpc >> 12) + 1) << 12 : 0xFFFFFFFF;
 	
@@ -997,6 +1010,8 @@ bool dec_DecodeBlock(RuntimeBlockInfo* rbi,u32 max_cycles)
 
 					if (state.cpu.is_delayslot && OpDesc[op]->SetPC())
 						throw FlycastException("Fatal: SH4 branch instruction in delay slot");
+					if (state.cpu.is_delayslot && (OpDesc[op]->SetSR() || OpDesc[op]->SetFPSCR()))
+						followBlocked = true;
 					if (!OpDesc[op]->rec_oph)
 					{
 						if (!dec_generic(op))
@@ -1020,6 +1035,20 @@ bool dec_DecodeBlock(RuntimeBlockInfo* rbi,u32 max_cycles)
 					state.cpu.rpc+=2;
 				}
 			}
+			break;
+
+		case NDO_Follow:
+			if (followBlocked)
+				goto _end;
+			// DavCast: the bra/bsr and its delay slot are decoded, continue at the target
+			followCount++;
+			state.cpu.rpc = state.JumpAddr;
+			state.cpu.is_delayslot = false;
+			state.NextOp = NDO_NextOp;
+			state.DelayOp = NDO_End;
+			state.BlockType = BET_SCL_Intr;
+			state.JumpAddr = NullAddress;
+			state.NextAddr = NullAddress;
 			break;
 
 		case NDO_End:

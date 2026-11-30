@@ -5,6 +5,8 @@
 #include "hw/sh4/sh4_sched.h"
 #include "serialize.h"
 #include "oslib/i18n.h"
+#include "oslib/storage.h"
+#include <sstream>
 
 Disc* chd_parse(const char* file, std::vector<u8> *digest);
 Disc* gdi_parse(const char* file, std::vector<u8> *digest);
@@ -84,8 +86,59 @@ static bool convertSector(u8* in_buff , u8* out_buff , int from , int to,int sec
 	return true;
 }
 
+// DavCast: .m3u playlist (multi-disc games). Disc paths are relative to the .m3u folder.
+static std::vector<std::string> m3uReadDiscs(const std::string& path)
+{
+	hostfs::File *file = hostfs::storage().openFile(path, "rb");
+	if (file == nullptr)
+		throw FlycastException(strprintf(i18n::T("Cannot open M3U file %s"), path.c_str()));
+	std::string data;
+	char buf[4096];
+	size_t n;
+	while ((n = file->read(buf, 1, sizeof(buf))) > 0)
+		data.append(buf, n);
+	delete file;
+	if (data.size() >= 3 && (u8)data[0] == 0xEF && (u8)data[1] == 0xBB && (u8)data[2] == 0xBF)
+		data.erase(0, 3);	// UTF-8 BOM
+
+	std::vector<std::string> discs;
+	std::istringstream lines(data);
+	std::string line;
+	while (std::getline(lines, line))
+	{
+		const size_t first = line.find_first_not_of(" \t\r\n");
+		if (first == std::string::npos || line[first] == '#')
+			continue;
+		const size_t last = line.find_last_not_of(" \t\r\n");
+		line = line.substr(first, last - first + 1);
+		if (line[0] == '/')
+			discs.push_back(line);
+		else
+			discs.push_back(hostfs::storage().getSubPath(hostfs::storage().getParentPath(path), line));
+	}
+	if (discs.empty())
+		throw FlycastException(strprintf(i18n::T("M3U file %s lists no disc"), path.c_str()));
+	return discs;
+}
+
+// Playlist of the game being run, for disc switching
+static std::string m3uPath;
+static std::vector<std::string> m3uDiscs;
+static int m3uIndex;
+
 Disc* OpenDisc(const std::string& path, std::vector<u8> *digest)
 {
+	if (get_file_extension(path) == "m3u")
+	{
+		std::string disc;
+		if (path == m3uPath && m3uIndex < (int)m3uDiscs.size())
+			disc = m3uDiscs[m3uIndex];
+		else
+			disc = m3uReadDiscs(path)[0];
+		INFO_LOG(GDROM, "m3u: %s -> %s", path.c_str(), disc.c_str());
+		return OpenDisc(disc, digest);
+	}
+
 	for (auto driver : drivers)
 	{
 		Disc *disc = driver(path.c_str(), digest);
@@ -102,6 +155,22 @@ namespace gdr {
 static bool loadDisk(const std::string& path)
 {
 	termDrive();
+
+	if (get_file_extension(path) == "m3u")
+	{
+		if (path != m3uPath)
+		{
+			m3uDiscs = m3uReadDiscs(path);
+			m3uPath = path;
+			m3uIndex = 0;
+		}
+	}
+	else
+	{
+		m3uPath.clear();
+		m3uDiscs.clear();
+		m3uIndex = 0;
+	}
 
 	//try all drivers
 	std::vector<u8> digest;
@@ -128,6 +197,10 @@ static bool doDiscSwap(const std::string& path);
 
 bool initDrive(const std::string& path)
 {
+	// new game: start from the first disc of a playlist
+	m3uPath.clear();
+	m3uDiscs.clear();
+	m3uIndex = 0;
 	bool rc = doDiscSwap(path);
 	if (rc && disc == nullptr)
 	{
@@ -182,6 +255,24 @@ bool isOpen() {
 
 bool isLoaded() {
 	return disc != nullptr;
+}
+
+int m3uDiscCount() {
+	return (int)m3uDiscs.size();
+}
+
+int m3uCurrentDisc() {
+	return m3uIndex;
+}
+
+const std::string& m3uPlaylist() {
+	return m3uPath;
+}
+
+void m3uSelectDisc(int index)
+{
+	if (index >= 0 && index < (int)m3uDiscs.size())
+		m3uIndex = index;
 }
 
 }	// namespace gdr
@@ -397,12 +488,40 @@ void libGDR_serialize(Serializer& ser)
 {
 	ser << NullDriveDiscType;
 	ser << q_subchannel;
+	// DavCast: .m3u disc in the drive. -1: not a playlist game, -2: no disc, else disc index
+	s32 m3uDisc = m3uDiscs.empty() ? -1 : disc == nullptr ? -2 : m3uIndex;
+	ser << m3uDisc;
 	sh4_sched_serialize(ser, schedId);
 }
 void libGDR_deserialize(Deserializer& deser)
 {
 	deser >> NullDriveDiscType;
 	deser >> q_subchannel;
+	if (deser.version() >= Deserializer::V60)
+	{
+		s32 m3uDisc;
+		deser >> m3uDisc;
+		// DavCast: put the disc the state was saved with back in the drive (before the drive scheduler state is restored)
+		if (!m3uDiscs.empty() && m3uDisc == -2 && disc != nullptr)
+		{
+			INFO_LOG(GDROM, "m3u: savestate has no disc in the drive");
+			gdr::termDrive();
+		}
+		else if (!m3uDiscs.empty() && m3uDisc >= 0 && m3uDisc < (int)m3uDiscs.size()
+				&& (m3uDisc != m3uIndex || disc == nullptr))
+		{
+			INFO_LOG(GDROM, "m3u: savestate is on disc %d, switching from disc %d", m3uDisc + 1, m3uIndex + 1);
+			m3uIndex = m3uDisc;
+			const std::string playlist = m3uPath;
+			try {
+				if (!gdr::loadDisk(playlist))
+					WARN_LOG(GDROM, "m3u: cannot load disc %d", m3uDisc + 1);
+			} catch (const FlycastException& e) {
+				WARN_LOG(GDROM, "m3u: cannot load disc %d: %s", m3uDisc + 1, e.what());
+			}
+			settings.content.path = playlist;
+		}
+	}
 	if (deser.version() >= Deserializer::V46)
 		sh4_sched_deserialize(deser, schedId);
 	else

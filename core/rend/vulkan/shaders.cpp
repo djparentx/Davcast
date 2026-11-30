@@ -58,7 +58,9 @@ void main()
 	vtx_uv.xy *= vpos.z;
 	vpos.w = 1.0;
 #if VTX_DEPTH == 1
-	vpos.z = vpos.z * uniformBuffer.depthScale.x;	// viewport depth range (0, 1), see Drawer
+	// viewport depth range (0, 1), see Drawer. Clamped like gl_FragDepth was: vertices past max z (z >= 2^20
+	// isn't counted in it, e.g. 2D overlays) or behind the camera would be clipped
+	vpos.z = clamp(vpos.z * uniformBuffer.depthScale.x, 0.0, 1.0);
 #else
 	vpos.z = 0.0;
 #endif
@@ -338,7 +340,9 @@ void main()
 	depth = vpos.z;
 	vpos.w = 1.0;
 #if VTX_DEPTH == 1
-	vpos.z = vpos.z * uniformBuffer.depthScale.x;	// viewport depth range (0, 1), see Drawer
+	// viewport depth range (0, 1), see Drawer. Clamped like gl_FragDepth was: vertices past max z (z >= 2^20
+	// isn't counted in it, e.g. 2D overlays) or behind the camera would be clipped
+	vpos.z = clamp(vpos.z * uniformBuffer.depthScale.x, 0.0, 1.0);
 #else
 	vpos.z = 0.0;
 #endif

@@ -27,6 +27,8 @@ target_sources(${PROJECT_NAME} PRIVATE
         modules/intc.cpp
         modules/mmu.cpp
         modules/mmu.h
+        modules/mmuwin.cpp
+        modules/mmuwin.h
         modules/modules.h
         modules/rtc.cpp
         modules/serial.cpp
