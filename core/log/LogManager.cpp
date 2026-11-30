@@ -153,9 +153,12 @@ void LogManager::UpdateConfig()
 		}
 		else {
 #if defined(__ANDROID__) || defined(__APPLE__) || defined(TARGET_UWP)
-			std::string logPath = get_writable_data_path("flycast.log");
+			std::string logPath = get_writable_data_path("davcast.log");
+#elif defined(__linux__)
+			// DavCast: with the other DavCast logs
+			std::string logPath = "/opt/davcast/davcast.log";
 #else
-			std::string logPath = "flycast.log";
+			std::string logPath = "davcast.log";
 #endif
 			FileLogListener *listener = new FileLogListener(logPath);
 			if (!listener->IsValid())
@@ -164,7 +167,7 @@ void LogManager::UpdateConfig()
 				if (home != nullptr)
 				{
 					delete listener;
-					listener = new FileLogListener(home + ("/" + logPath));
+					listener = new FileLogListener(home + std::string("/davcast.log"));
 				}
 			}
 			RegisterListener(LogListener::FILE_LISTENER, listener);

@@ -34,6 +34,7 @@ extern u32 sq_remap[64];
 //#define TRACE_WINCE_SYSCALLS
 
 #include "wince.h"
+#include "hw/sh4/dyna/blockmanager.h"
 
 static TLB_Entry const *lru_entry;
 static u32 lru_mask;
@@ -196,11 +197,15 @@ bool UTLB_Sync(u32 entry)
 	tlb_entry.Address.VPN &= mmu_mask[sz] >> 10;
 	tlb_entry.Data.PPN &= mmu_mask[sz] >> 10;
 
+	if (mmu_enabled())
+		mmuLinkTlbChanged();
+	mmuInstrMemoFlush();
 	lru_entry = &tlb_entry;
 	lru_mask = mmu_mask[sz];
 	lru_address = tlb_entry.Address.VPN << 10;
 
 	cache_entry(tlb_entry);
+	mmuwin::onUtlbWrite(entry);
 
 	if (!mmu_enabled())
 	{
@@ -271,6 +276,7 @@ MmuError mmu_full_lookup(u32 va, const TLB_Entry** tlb_entry_ret, u32& rv)
 		CCN_PTEL.reg_data = entry.Data.reg_data;
 		CCN_PTEA.reg_data = entry.Assistance.reg_data;
 		CCN_PTEH.reg_data = entry.Address.reg_data;
+		mmuLinkTagUpdate();
 
 		lru_entry = *tlb_entry_ret = &entry;
 
@@ -282,6 +288,7 @@ MmuError mmu_full_lookup(u32 va, const TLB_Entry** tlb_entry_ret, u32& rv)
 		rv = (entry.Data.PPN << 10) | (va & ~mmu_mask[sz]);
 
 		cache_entry(entry);
+		mmuwin::onUtlbWrite(CCN_MMUCR.URC);
 
 		p_sh4rcb->cntx.cycle_counter -= 164;
 
@@ -346,10 +353,36 @@ MmuError mmu_data_translation(u32 va, u32& rv)
 template MmuError mmu_data_translation<MMU_TT_DREAD>(u32 va, u32& rv);
 template MmuError mmu_data_translation<MMU_TT_DWRITE>(u32 va, u32& rv);
 
+// DavCast: the physical address a translation of va would give now, without its side effects (no UTLB write, no
+// cache, LRU or register update): the FAST_MMU cache, then the WinCE page tables. False: it would miss.
+bool mmu_peek_translation(u32 va, u32& rv)
+{
+	const TLB_Entry *e;
+	if (find_entry(va, &e))
+	{
+		const u32 mask = mmu_mask[e->Data.SZ1 * 2 + e->Data.SZ0];
+		rv = (e->Data.PPN << 10) | (va & ~mask);
+		return true;
+	}
+#ifdef USE_WINCE_HACK
+	TLB_Entry entry{};
+	if (wince_resolve_address(va, entry))
+	{
+		const u32 sz = entry.Data.SZ1 * 2 + entry.Data.SZ0;
+		const u32 ppn = entry.Data.PPN & (mmu_mask[sz] >> 10);
+		rv = (ppn << 10) | (va & ~mmu_mask[sz]);
+		return true;
+	}
+#endif
+	return false;
+}
+
 void mmu_flush_table()
 {
+	mmuLinkTlbChanged();
 	lru_entry = nullptr;
 	flush_cache();
 	mmuAddressLUTFlush(true);
+	mmuwin::flushAll();
 }
 #endif 	// FAST_MMU

@@ -90,6 +90,7 @@ void Sh4Recompiler::ResetCache()
 void Sh4Recompiler::Run()
 {
 	getContext()->restoreHostRoundingMode();
+	mmuLinkTagUpdate();
 
 	u8 *sh4_dyna_rcb = (u8 *)getContext() + sizeof(Sh4Context);
 	INFO_LOG(DYNAREC, "cntx // fpcb offset: %td // pc offset: %td // pc %08X", (u8*)p_sh4rcb->fpcb - sh4_dyna_rcb,
@@ -108,6 +109,16 @@ bool RuntimeBlockInfo::Setup(u32 rpc,fpscr_t rfpu_cfg)
 	guest_cycles = guest_opcodes = host_opcodes = 0;
 	sh4_code_size = 0;
 	pBranchBlock=pNextBlock=0;
+	mmuBranchTag = mmuNextTag = 0;
+	mmuBranchTag2 = mmuNextTag2 = 0;
+	mmuBranchCmp = mmuNextCmp = 0;
+	mmuInLinkedList = false;
+	discarded = false;
+	mmuSlots = false;
+	mmuLinkOffset = 0;
+	mmuNoLinkBranch = mmuNoLinkNext = false;
+	mmuDirect.clear();
+	mmuSlowStart = 0;
 	code=0;
 	has_jcond=false;
 	BranchBlock = NullAddress;
@@ -187,6 +198,8 @@ static DynarecCodeEntryPtr compilePC(u32 blockcheck_failures)
 
 	bm_AddBlock(rbi);
 	perf::onBlockCompiled();
+	if (rbi->temp_block && mmu_enabled())
+		bm_SmcCacheAdd(rbi);
 
 	codeBuffer.useTempBuffer(false);
 
@@ -217,6 +230,8 @@ static void ngen_FailedToFindBlock_internal() {
 void (*ngen_FailedToFindBlock)() = &ngen_FailedToFindBlock_internal;
 
 // addr must be the physical address of the start of the block
+
+
 DynarecCodeEntryPtr DYNACALL rdv_BlockCheckFail(u32 addr)
 {
 	DEBUG_LOG(DYNAREC, "rdv_BlockCheckFail @ %08x", addr);
@@ -235,6 +250,13 @@ DynarecCodeEntryPtr DYNACALL rdv_BlockCheckFail(u32 addr)
 					DEBUG_LOG(DYNAREC, "rdv_BlockCheckFail SMC hotspot @ %08x fails %d", addr, blockcheck_failures);
 			}
 			bm_DiscardBlock(block.get());
+			// DavCast: reuse an earlier compiled variant of this self-modifying code
+			if (block->temp_block && Sh4cntx.pc == block->vaddr)
+			{
+				DynarecCodeEntryPtr code = bm_SmcCacheInstall(addr, Sh4cntx.pc, Sh4cntx.fpscr);
+				if (code != nullptr)
+					return code;
+			}
 		}
 	}
 	else
@@ -250,7 +272,14 @@ static DynarecCodeEntryPtr findOrCompile()
 {
 	DynarecCodeEntryPtr rv = bm_GetCodeByVAddr(Sh4cntx.pc);  // Returns exec addr
 	if (rv == ngen_FailedToFindBlock)
-		rv = (DynarecCodeEntryPtr)CC_RW2RX(compilePC(0));  // Returns rw addr
+	{
+		DynarecCodeEntryPtr code = compilePC(0);  // Returns rw addr
+		if (code == nullptr)
+			// DavCast: block setup raised an exception (e.g. MMU miss); pc now points to the handler
+			rv = bm_GetCodeByVAddr(Sh4cntx.pc);
+		else
+			rv = (DynarecCodeEntryPtr)CC_RW2RX(code);
+	}
 	
 	return rv;
 }
@@ -290,10 +319,66 @@ void* DYNACALL rdv_LinkBlock(u8* code,u32 dpc)
 			Sh4cntx.pc = rbi->NextBlock;
 	}
 
+	const u32 targetPc = Sh4cntx.pc;
 	DynarecCodeEntryPtr rv = findOrCompile();  // Returns rx ptr
 
 	if (mmu_enabled())
+	{
+		// DavCast: link static and conditional exits under MMU. The exit code checks the link tag (ASID | TLB
+		// epoch) for translated targets, a stale tag goes through rdv_MmuRevalidate.
+		// No linking from or to temp (self-modifying) blocks, or if an exception changed the pc.
+		if (rbi->mmuSlots && !stale_block && bcls != BET_CLS_Dynamic && rbi->BlockType != BET_StaticIntr
+				&& !rbi->temp_block && Sh4cntx.pc == targetPc)
+		{
+			u32 paddr;
+			if (mmu_instruction_translation(targetPc, paddr) == MmuError::NONE)
+			{
+				RuntimeBlockInfoPtr nxt = bm_GetBlock(paddr);
+				if (nxt && nxt->vaddr == targetPc && nxt->temp_block)
+				{
+					// Target is self-modifying: stop calling the link stub for this exit
+					bool changed = false;
+					if (rbi->BranchBlock == targetPc && rbi->pBranchBlock == nullptr && !rbi->mmuNoLinkBranch)
+						rbi->mmuNoLinkBranch = changed = true;
+					if (bcls == BET_CLS_COND && rbi->NextBlock == targetPc && rbi->pNextBlock == nullptr && !rbi->mmuNoLinkNext)
+						rbi->mmuNoLinkNext = changed = true;
+					if (changed)
+					{
+						u32 ncs = rbi->relink_offset + rbi->Relink();
+						verify(rbi->host_code_size >= ncs);
+						rbi->host_code_size = ncs;
+					}
+				}
+				else if (nxt && nxt->vaddr == targetPc && !nxt->temp_block && (void *)rv == CC_RW2RX((void *)nxt->code))
+				{
+					mmuLinkTagUpdate();
+					const u32 tag = mmuLinkTag;
+					bool linked = false;
+					if (rbi->BranchBlock == targetPc && rbi->pBranchBlock == nullptr)
+					{
+						rbi->pBranchBlock = nxt.get();
+						rbi->mmuBranchTag = rbi->mmuBranchTag2 = tag;
+						linked = true;
+					}
+					if (bcls == BET_CLS_COND && rbi->NextBlock == targetPc && rbi->pNextBlock == nullptr)
+					{
+						rbi->pNextBlock = nxt.get();
+						rbi->mmuNextTag = rbi->mmuNextTag2 = tag;
+						linked = true;
+					}
+					if (linked)
+					{
+						nxt->AddRef(rbi);
+						bm_MmuLinked(rbi);
+						u32 ncs = rbi->relink_offset + rbi->Relink();
+						verify(rbi->host_code_size >= ncs);
+						rbi->host_code_size = ncs;
+					}
+				}
+			}
+		}
 		return (void *)rv;
+	}
 	if (!stale_block)
 	{
 		if (bcls == BET_CLS_Dynamic)
@@ -333,6 +418,67 @@ void* DYNACALL rdv_LinkBlock(u8* code,u32 dpc)
 	}
 	
 	return (void*)rv;
+}
+
+// DavCast: linked MMU exit whose tag doesn't match mmuLinkTag. code: RX addr of the exit's bl. Returns the RX addr
+// to branch to: the linked block's MMU link entry if the target still translates to it (the exit's tag is patched
+// to the current one), else nullptr: the block is unlinked and goes through no_update (pc set)
+void* DYNACALL rdv_MmuRevalidate(u8* code)
+{
+	// exit memo: the block of a recent exit's bl, valid until the block is discarded (no block map lookup)
+	struct MemoEntry { u8 *code; RuntimeBlockInfoPtr rbi; };
+	static MemoEntry *memo = new MemoEntry[1024];	// never freed: no destructor order issue at exit
+	MemoEntry& m = memo[((uintptr_t)code >> 2) & 1023];
+	RuntimeBlockInfoPtr rbi;
+	bool stale = false;
+	if (m.code == code && m.rbi && !m.rbi->discarded)
+		rbi = m.rbi;
+	else
+	{
+		rbi = bm_GetBlock(code);
+		if (!rbi)
+		{
+			// removed while it was running: only leave it
+			stale = true;
+			rbi = bm_GetStaleBlock(code);
+		}
+		else
+		{
+			m.code = code;
+			m.rbi = rbi;
+		}
+	}
+	verify(rbi != nullptr);
+	const uintptr_t at = (uintptr_t)code - (uintptr_t)CC_RW2RX((void *)rbi->code);
+	const bool branch = rbi->mmuBranchCmp != 0 && at == rbi->mmuBranchCmp + MMU_TAG_BL_OFFSET;
+	verify(branch || (rbi->mmuNextCmp != 0 && at == rbi->mmuNextCmp + MMU_TAG_BL_OFFSET));
+	RuntimeBlockInfo *target = branch ? rbi->pBranchBlock : rbi->pNextBlock;
+	u32& linkTag = branch ? rbi->mmuBranchTag : rbi->mmuNextTag;
+	u32& linkTag2 = branch ? rbi->mmuBranchTag2 : rbi->mmuNextTag2;
+	const u32 vaddr = branch ? rbi->BranchBlock : rbi->NextBlock;
+	const u32 cmpOffset = branch ? rbi->mmuBranchCmp : rbi->mmuNextCmp;
+	Sh4cntx.pc = vaddr;
+	if (stale || target == nullptr)
+		return nullptr;
+	// stale epoch or another ASID: valid if the target still translates to the same block
+	mmuLinkTagUpdate();
+	const u32 tag = mmuLinkTag;
+	u32 paddr;
+	if (mmu_instruction_translation(vaddr, paddr) == MmuError::NONE)
+	{
+		RuntimeBlockInfoPtr nxt = bm_GetBlock(paddr);
+		if (nxt.get() == target && nxt->vaddr == vaddr && !nxt->temp_block)
+		{
+			// two tags: the new one and the previous one (an exit run under two ASIDs keeps both)
+			const u32 tag2 = linkTag;
+			rbi->MmuPatchTag(cmpOffset, tag, tag2);
+			linkTag = tag;
+			linkTag2 = tag2;
+			return (void *)CC_RW2RX((void *)((u8 *)target->code + target->mmuLinkOffset));
+		}
+	}
+	bm_MmuUnlinkBlock(rbi);
+	return nullptr;
 }
 
 void Sh4Recompiler::Reset(bool hard)

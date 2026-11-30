@@ -621,7 +621,37 @@ static void gui_display_commands()
 
 		// Insert/Eject Disk
 		std::string disk_label = gdr::isOpen() ? T("Insert Disk") : T("Eject Disk");
-		if (IconButton(ICON_FA_COMPACT_DISC, disk_label, ScaledVec2(buttonWidth, 50)).realize())
+		// DavCast: .m3u playlist. Eject, then pick the disc to insert.
+		const int m3uCount = gdr::m3uDiscCount();
+		if (m3uCount > 1)
+		{
+			if (gdr::isOpen())
+			{
+				for (int i = 0; i < m3uCount; i++)
+				{
+					const std::string label = strprintf(T("Insert Disc %d"), i + 1);
+					ImguiID _(label);
+					if (IconButton(ICON_FA_COMPACT_DISC, label, ScaledVec2(buttonWidth, 50)).realize())
+					{
+						try {
+							gdr::m3uSelectDisc(i);
+							const std::string playlist = gdr::m3uPlaylist();
+							emu.insertGdrom(playlist);
+							gui_setState(GuiState::Closed);
+						} catch (const FlycastException& e) {
+							gui_error(e.what());
+						}
+					}
+				}
+			}
+			else if (IconButton(ICON_FA_COMPACT_DISC, strprintf(T("Eject Disc %d"), gdr::m3uCurrentDisc() + 1),
+					ScaledVec2(buttonWidth, 50)).realize())
+			{
+				emu.openGdrom();
+				gui_setState(GuiState::Closed);
+			}
+		}
+		else if (IconButton(ICON_FA_COMPACT_DISC, disk_label, ScaledVec2(buttonWidth, 50)).realize())
 		{
 			if (gdr::isOpen()) {
 				gui_setState(GuiState::SelectDisk);

@@ -265,7 +265,7 @@ private:
 	void DrawPoly(const vk::CommandBuffer& cmdBuffer, u32 listType, bool sortTriangles, const PolyParam& poly, u32 first, u32 count);
 	void DrawSorted(const vk::CommandBuffer& cmdBuffer, const std::vector<SortedTriangle>& polys, u32 first, u32 last, bool multipass);
 	void DrawList(const vk::CommandBuffer& cmdBuffer, u32 listType, bool sortTriangles, const std::vector<PolyParam>& polys, u32 first, u32 last);
-	void DrawModVols(const vk::CommandBuffer& cmdBuffer, int first, int count);
+	void DrawModVols(const vk::CommandBuffer& cmdBuffer, int first, int count, u32 opFirst, u32 opLast, u32 ptFirst, u32 ptLast);
 	void UploadMainBuffer(const VertexShaderUniforms& vertexUniforms, const FragmentShaderUniforms& fragmentUniforms);
 
 	int imageIndex = 0;

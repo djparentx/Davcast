@@ -69,6 +69,11 @@ void insertDisk(const std::string& path);
 void openLid();
 bool isOpen();
 bool isLoaded();
+// DavCast: .m3u disc switching. Count is 0 when the game isn't run from a playlist.
+int m3uDiscCount();
+int m3uCurrentDisc();
+const std::string& m3uPlaylist();
+void m3uSelectDisc(int index);
 
 }
 
