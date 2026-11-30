@@ -43,6 +43,7 @@ public:
 	{
 		perFrameDescSet = perFrameAlloc.alloc();
 		perPolyDescSets.clear();
+		perPolyDescSetsArea1.clear();
 
 		std::vector<vk::DescriptorBufferInfo> bufferInfos;
 		bufferInfos.emplace_back(buffer, vertexUniformOffset, sizeof(VertexShaderUniforms));
@@ -116,6 +117,29 @@ public:
 		cmdBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 1, perPolyDescSet, nullptr);
 	}
 
+	// Descriptor set for the second volume of a two-volume polygon (texture1)
+	void bindPerPolyDescriptorSetsArea1(vk::CommandBuffer cmdBuffer, const PolyParam& poly, bool punchThrough)
+	{
+		vk::DescriptorSet perPolyDescSet;
+		auto it = perPolyDescSetsArea1.find(&poly);
+		if (it == perPolyDescSetsArea1.end())
+		{
+			perPolyDescSet = perPolyAlloc.alloc();
+			vk::DescriptorImageInfo imageInfo;
+			if (poly.texture1 != nullptr)
+			{
+				imageInfo = vk::DescriptorImageInfo(samplerManager->GetSampler(poly, punchThrough, true),
+						((Texture *)poly.texture1)->GetReadOnlyImageView(), vk::ImageLayout::eShaderReadOnlyOptimal);
+				vk::WriteDescriptorSet writeDescriptorSet(perPolyDescSet, 0, 0, vk::DescriptorType::eCombinedImageSampler, imageInfo);
+				getContext()->GetDevice().updateDescriptorSets(writeDescriptorSet, nullptr);
+			}
+			perPolyDescSetsArea1[&poly] = perPolyDescSet;
+		}
+		else
+			perPolyDescSet = it->second;
+		cmdBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 1, perPolyDescSet, nullptr);
+	}
+
 	void bindPerPolyDescriptorSets(vk::CommandBuffer cmdBuffer, const ModifierVolumeParam& mvParam, int polyNumber, vk::Buffer buffer,
 			vk::DeviceSize uniformOffset)
 	{
@@ -151,6 +175,7 @@ public:
 		perPolyAlloc.nextFrame();
 		perFrameDescSet = vk::DescriptorSet{};
 		perPolyDescSets.clear();
+		perPolyDescSetsArea1.clear();
 	}
 
 	void term()
@@ -167,6 +192,7 @@ private:
 	DynamicDescSetAlloc perPolyAlloc;
 	vk::DescriptorSet perFrameDescSet = {};
 	std::unordered_map<const void *, vk::DescriptorSet> perPolyDescSets;
+	std::unordered_map<const void *, vk::DescriptorSet> perPolyDescSetsArea1;
 
 	SamplerManager* samplerManager = nullptr;
 };
@@ -211,14 +237,14 @@ public:
 		}
 	}
 
-	vk::Pipeline GetPipeline(u32 listType, bool sortTriangles, const PolyParam& pp, int gpuPalette, bool dithering)
+	vk::Pipeline GetPipeline(u32 listType, bool sortTriangles, const PolyParam& pp, int gpuPalette, bool dithering, bool area1 = false)
 	{
-		u64 pipehash = hash(listType, sortTriangles, &pp, gpuPalette, dithering);
+		u64 pipehash = hash(listType, sortTriangles, &pp, gpuPalette, dithering, area1);
 		const auto &pipeline = pipelines.find(pipehash);
 		if (pipeline != pipelines.end())
 			return pipeline->second.get();
 
-		CreatePipeline(listType, sortTriangles, pp, gpuPalette, dithering);
+		CreatePipeline(listType, sortTriangles, pp, gpuPalette, dithering, area1);
 
 		return *pipelines[pipehash];
 	}
@@ -245,10 +271,22 @@ public:
 		return *depthPassPipelines[pipehash];
 	}
 
+	// DavCast: second volume redraw, step 1: depth-only draw of a two-volume poly that sets stencil bit 0x20
+	// where it is visible (depth) and shadowed (0xC1)
+	vk::Pipeline GetArea1MarkPipeline(int cullMode)
+	{
+		auto it = area1MarkPipelines.find(cullMode);
+		if (it != area1MarkPipelines.end())
+			return it->second.get();
+		CreateArea1MarkPipeline(cullMode);
+		return *area1MarkPipelines[cullMode];
+	}
+
 	void Reset()
 	{
 		pipelines.clear();
 		modVolPipelines.clear();
+		area1MarkPipelines.clear();
 	}
 
 	vk::PipelineLayout GetPipelineLayout() const { return *pipelineLayout; }
@@ -259,21 +297,28 @@ public:
 private:
 	void CreateModVolPipeline(ModVolMode mode, int cullMode, bool naomi2);
 	void CreateDepthPassPipeline(int cullMode, bool naomi2);
+	void CreateArea1MarkPipeline(int cullMode);
 
-	u64 hash(u32 listType, bool sortTriangles, const PolyParam *pp, int gpuPalette, bool dithering) const
+	u64 hash(u32 listType, bool sortTriangles, const PolyParam *pp, int gpuPalette, bool dithering, bool area1) const
 	{
+		// area1: second volume of a two-volume polygon (tsp1/tcw1, col1/spc1/uv1)
+		const TSP& tsp = area1 ? pp->tsp1 : pp->tsp;
+		const TCW& tcw = area1 ? pp->tcw1 : pp->tcw;
 		u64 hash = pp->pcw.Gouraud | (pp->pcw.Offset << 1) | (pp->pcw.Texture << 2) | (pp->pcw.Shadow << 3)
 			| (((pp->tileclip >> 28) == 3) << 4);
 		hash |= ((listType >> 1) << 5);
-		bool ignoreTexAlpha = pp->tsp.IgnoreTexA || pp->tcw.PixelFmt == Pixel565;
-		hash |= (pp->tsp.ShadInstr << 7) | (ignoreTexAlpha << 9) | (pp->tsp.UseAlpha << 10)
-			| (pp->tsp.ColorClamp << 11) | ((config::Fog ? pp->tsp.FogCtrl : 2) << 12) | (pp->tsp.SrcInstr << 14)
-			| (pp->tsp.DstInstr << 17);
+		bool ignoreTexAlpha = tsp.IgnoreTexA || tcw.PixelFmt == Pixel565;
+		hash |= (tsp.ShadInstr << 7) | (ignoreTexAlpha << 9) | (tsp.UseAlpha << 10)
+			| (tsp.ColorClamp << 11) | ((config::Fog ? tsp.FogCtrl : 2) << 12) | (tsp.SrcInstr << 14)
+			| (tsp.DstInstr << 17);
 		hash |= (pp->isp.ZWriteDis << 20) | (pp->isp.CullMode << 21) | (pp->isp.DepthMode << 23);
 		hash |= ((u64)sortTriangles << 26) | ((u64)gpuPalette << 27) | ((u64)pp->isNaomi2() << 29);
 		hash |= (u64)(!settings.platform.isNaomi2() && config::NativeDepthInterpolation) << 30;
-		hash |= (u64)(pp->tcw.PixelFmt == PixelBumpMap) << 31;
+		hash |= (u64)(tcw.PixelFmt == PixelBumpMap) << 31;
 		hash |= (u64)dithering << 32;
+		hash |= (u64)area1 << 33;
+		hash |= (u64)pp->pcw.Volume << 34;
+		hash |= (u64)(tcw.MipMapped && tsp.FilterMode > 1) << 35;
 
 		return hash;
 	}
@@ -286,7 +331,7 @@ private:
 		return cullMode | ((int)naomi2 << 2) | ((int)(!settings.platform.isNaomi2() && config::NativeDepthInterpolation) << 3);
 	}
 
-	vk::PipelineVertexInputStateCreateInfo GetMainVertexInputStateCreateInfo(bool full = true, bool naomi2 = false) const
+	vk::PipelineVertexInputStateCreateInfo GetMainVertexInputStateCreateInfo(bool full = true, bool naomi2 = false, bool area1 = false) const
 	{
 		// Vertex input state
 		static const vk::VertexInputBindingDescription vertexBindingDescriptions[] =
@@ -301,6 +346,14 @@ private:
 				vk::VertexInputAttributeDescription(3, 0, vk::Format::eR32G32Sfloat, offsetof(Vertex, u)),		// tex coord
 				vk::VertexInputAttributeDescription(4, 0, vk::Format::eR32G32B32Sfloat, offsetof(Vertex, nx)),	// naomi2 normal
 		};
+		// second volume of a two-volume polygon: same layout, colors and uv taken from the *1 members
+		static const vk::VertexInputAttributeDescription vertexInputAttributeDescriptionsArea1[] =
+		{
+				vk::VertexInputAttributeDescription(0, 0, vk::Format::eR32G32B32Sfloat, offsetof(Vertex, x)),	// pos
+				vk::VertexInputAttributeDescription(1, 0, vk::Format::eR8G8B8A8Unorm, offsetof(Vertex, col1)),	// base color
+				vk::VertexInputAttributeDescription(2, 0, vk::Format::eR8G8B8A8Unorm, offsetof(Vertex, spc1)),	// offset color
+				vk::VertexInputAttributeDescription(3, 0, vk::Format::eR32G32Sfloat, offsetof(Vertex, u1)),		// tex coord
+		};
 		static const vk::VertexInputAttributeDescription vertexInputLightAttributeDescriptions[] =
 		{
 				vk::VertexInputAttributeDescription(0, 0, vk::Format::eR32G32B32Sfloat, offsetof(Vertex, x)),	// pos
@@ -310,7 +363,12 @@ private:
 		const vk::VertexInputAttributeDescription* attributeDescription = vertexInputLightAttributeDescriptions;
 		u32 attributeDescriptionSize = std::size(vertexInputLightAttributeDescriptions);
 
-		if (full)
+		if (full && area1)
+		{
+			attributeDescription = vertexInputAttributeDescriptionsArea1;
+			attributeDescriptionSize = std::size(vertexInputAttributeDescriptionsArea1);
+		}
+		else if (full)
 		{
 			attributeDescription = vertexInputAttributeDescriptions;
 
@@ -334,11 +392,12 @@ private:
 		);
 	}
 
-	void CreatePipeline(u32 listType, bool sortTriangles, const PolyParam& pp, int gpuPalette, bool dithering);
+	void CreatePipeline(u32 listType, bool sortTriangles, const PolyParam& pp, int gpuPalette, bool dithering, bool area1);
 
 	std::map<u64, vk::UniquePipeline> pipelines;
 	std::map<u32, vk::UniquePipeline> modVolPipelines;
 	std::map<u32, vk::UniquePipeline> depthPassPipelines;
+	std::map<int, vk::UniquePipeline> area1MarkPipelines;
 
 	vk::UniquePipelineLayout pipelineLayout;
 	vk::UniqueDescriptorSetLayout perFrameLayout;

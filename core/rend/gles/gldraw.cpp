@@ -190,7 +190,11 @@ void SetGPState(const PolyParam* gp,u32 cflip=0)
 	{
 		//This bit control which pixels are affected
 		//by modvols
-		const u32 stencil = gp->pcw.Shadow != 0 ? 0x80 : 0;
+		// DavCast: 0x40 = two-volume opaque/punch-through poly, its second volume is drawn
+		// inside the modifier volumes instead of the 1/256 shadow scaling (see DrawModVols)
+		u32 stencil = gp->pcw.Shadow != 0 ? 0x80 : 0;
+		if (stencil != 0 && gp->pcw.Volume && Type != ListType_Translucent)
+			stencil |= 0x40;
 		glcache.StencilFunc(GL_ALWAYS, stencil, stencil);
 	}
 
@@ -473,6 +477,23 @@ void MainVertexArray::defineVtxAttribs()
 	glVertexAttribPointer(VERTEX_NORM_ARRAY, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex, nx));
 }
 
+void MainVertexArrayArea1::defineVtxAttribs()
+{
+	glEnableVertexAttribArray(VERTEX_POS_ARRAY);
+	glVertexAttribPointer(VERTEX_POS_ARRAY, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex,x));
+
+	glEnableVertexAttribArray(VERTEX_COL_BASE_ARRAY);
+	glVertexAttribPointer(VERTEX_COL_BASE_ARRAY, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(Vertex), (void*)offsetof(Vertex,col1));
+
+	glEnableVertexAttribArray(VERTEX_COL_OFFS_ARRAY);
+	glVertexAttribPointer(VERTEX_COL_OFFS_ARRAY, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(Vertex), (void*)offsetof(Vertex,spc1));
+
+	glEnableVertexAttribArray(VERTEX_UV_ARRAY);
+	glVertexAttribPointer(VERTEX_UV_ARRAY, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)offsetof(Vertex,u1));
+
+	glDisableVertexAttribArray(VERTEX_NORM_ARRAY);
+}
+
 void SetupMainVBO()
 {
 	gl.vbo.mainVAO.bind(gl.vbo.geometry.get(), gl.vbo.idxs.get());
@@ -494,7 +515,31 @@ static void SetupModvolVBO()
 	gl.vbo.modvolVAO.bind(gl.vbo.modvols.get());
 }
 
-void DrawModVols(int first, int count)
+// DavCast: second volume of the two-volume shadowed opaque and punch-through polys, on the pixels that are
+// inside a modifier volume (stencil 0x01) and belong to such a poly (0x80 | 0x40)
+template <u32 Type>
+static void DrawArea1(const std::vector<PolyParam>& polys, int first, int last)
+{
+	for (int i = first; i < last; i++)
+	{
+		const PolyParam& poly = polys[i];
+		if (poly.count <= 2 || !poly.pcw.Shadow || !poly.pcw.Volume || poly.isNaomi2())
+			continue;
+		PolyParam area1 = poly;
+		area1.tsp = poly.tsp1;
+		area1.tcw = poly.tcw1;
+		area1.texture = poly.texture1;
+		SetGPState<Type, false>(&area1);
+		glcache.StencilFunc(GL_EQUAL, 0xC1, 0xC1);
+		glcache.StencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+		glcache.DepthFunc(GL_GEQUAL);
+		glcache.DepthMask(GL_FALSE);
+		glDrawElements(GL_TRIANGLE_STRIP, poly.count, gl.index_type,
+				(GLvoid*)(gl.get_index_size() * poly.first)); glCheck();
+	}
+}
+
+void DrawModVols(int first, int count, int opFirst = 0, int opLast = 0, int ptFirst = 0, int ptLast = 0)
 {
 	if (count == 0 || gl.rendContext->modtrig.empty())
 		return;
@@ -570,12 +615,24 @@ void DrawModVols(int first, int count)
 	glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
 	SetBaseClipping();
 
+	gl.vbo.mainVAO1.bind(gl.vbo.geometry.get(), gl.vbo.idxs.get());
+	glcache.Enable(GL_STENCIL_TEST);
+	glcache.StencilMask(0);
+	DrawArea1<ListType_Opaque>(gl.rendContext->global_param_op, opFirst, opLast);
+	DrawArea1<ListType_Punch_Through>(gl.rendContext->global_param_pt, ptFirst, ptLast);
+	glcache.StencilMask(0xFF);
+	SetCull(0);
+	SetBaseClipping();
+	glcache.Enable(GL_DEPTH_TEST);
+	glcache.UseProgram(gl.modvol_shader.program);
+
 	//black out any stencil with '1'
 	glcache.Enable(GL_BLEND);
 	glcache.BlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
 
 	glcache.Enable(GL_STENCIL_TEST);
-	glcache.StencilFunc(GL_EQUAL,0x81,0x81); //only pixels that are Modvol enabled, and in area 1
+	// only pixels that are Modvol enabled, and in area 1. DavCast: not the two-volume polys (0x40)
+	glcache.StencilFunc(GL_EQUAL, 0x81, 0xC1);
 
 	//clear the stencil result bit
 	glcache.StencilMask(0x3);    //write to lsb
@@ -622,7 +679,8 @@ void DrawStrips()
 
 		// Modifier volumes
 		if (config::ModifierVolumes)
-			DrawModVols(previous_pass.mvo_count, current_pass.mvo_count - previous_pass.mvo_count);
+			DrawModVols(previous_pass.mvo_count, current_pass.mvo_count - previous_pass.mvo_count,
+					previous_pass.op_count, current_pass.op_count, previous_pass.pt_count, current_pass.pt_count);
 
 		//Alpha blended
 		{

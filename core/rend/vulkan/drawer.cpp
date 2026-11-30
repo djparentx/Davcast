@@ -232,7 +232,7 @@ void Drawer::DrawList(const vk::CommandBuffer& cmdBuffer, u32 listType, bool sor
 			DrawPoly(cmdBuffer, listType, sortTriangles, *pp, pp->first, pp->count);
 }
 
-void Drawer::DrawModVols(const vk::CommandBuffer& cmdBuffer, int first, int count)
+void Drawer::DrawModVols(const vk::CommandBuffer& cmdBuffer, int first, int count, u32 opFirst, u32 opLast, u32 ptFirst, u32 ptLast)
 {
 	if (count == 0 || rendContext->modtrig.empty() || !config::ModifierVolumes)
 		return;
@@ -283,6 +283,84 @@ void Drawer::DrawModVols(const vk::CommandBuffer& cmdBuffer, int first, int coun
 	}
 	cmdBuffer.bindVertexBuffers(0, curMainBuffer, {0});
 	SetTileClip(cmdBuffer, 0, scissorRect);
+
+	// Second volume (area 1) of two-volume shadowed polygons, drawn where a modvol covers them
+	// (stencil 0xC1) instead of the 1/256 scaling applied by the Final pass.
+	if (config::ModifierVolumes)
+	{
+		for (int pass = 0; pass < 2; pass++)
+		{
+			const u32 listType = pass == 0 ? ListType_Opaque : ListType_Punch_Through;
+			const std::vector<PolyParam>& polys = pass == 0 ? rendContext->global_param_op : rendContext->global_param_pt;
+			u32 polyFirst = pass == 0 ? opFirst : ptFirst;
+			u32 polyLast = pass == 0 ? opLast : ptLast;
+			// true if area1 would produce the same pixels as area0 (no redraw needed)
+			auto sameAsArea0 = [&](const PolyParam& p) {
+				if (p.tsp1.full != p.tsp.full || p.tcw1.full != p.tcw.full || p.texture1 != p.texture)
+					return false;
+				for (u32 k = p.first; k < p.first + p.count; k++)
+				{
+					u32 id = rendContext->idx[k];
+					if (id == (u32)-1)
+						continue;
+					const Vertex& vtx = rendContext->verts[id];
+					if (memcmp(vtx.col, vtx.col1, 8) != 0 || vtx.u != vtx.u1 || vtx.v != vtx.v1)
+						return false;
+				}
+				return true;
+			};
+			for (u32 i = polyFirst; i < polyLast; i++)
+			{
+				const PolyParam& poly = polys[i];
+				if (poly.count <= 2 || !poly.pcw.Shadow || !poly.pcw.Volume || sameAsArea0(poly))
+					continue;
+				// Not merged with the next polys: each poly marks then draws its own pixels,
+				// the colour step has no depth test.
+				TileClipping tileClip = SetTileClip(cmdBuffer, poly.tileclip, scissorRect);
+				// step 1: depth-only draw, sets stencil 0x20 where this poly is visible and shadowed
+				cmdBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelineManager->GetArea1MarkPipeline(poly.isp.CullMode));
+				cmdBuffer.drawIndexed(poly.count, 1, poly.first, 0, 0);
+				// step 2: second volume colour on the marked pixels only (early stencil test), clears the mark
+				float trilinearAlpha = 1.f;
+				if (poly.tsp1.FilterMode > 1 && poly.pcw.Texture && listType != ListType_Punch_Through && poly.tcw1.MipMapped == 1)
+				{
+					trilinearAlpha = 0.25f * (poly.tsp1.MipMapD & 0x3);
+					if (poly.tsp1.FilterMode == 2)
+						trilinearAlpha = 1.f - trilinearAlpha;
+				}
+				int gpuPalette = poly.texture1 == nullptr || !poly.texture1->gpuPalette ? 0 : poly.tsp1.FilterMode + 1;
+				float palette_index = 0.f;
+				if (gpuPalette != 0)
+				{
+					if (config::TextureFiltering == 1)
+						gpuPalette = 1;
+					else if (config::TextureFiltering == 2)
+						gpuPalette = 2;
+					if (poly.tcw1.PixelFmt == PixelPal4)
+						palette_index = float(poly.tcw1.PalSelect << 4) / 1023.f;
+					else
+						palette_index = float((poly.tcw1.PalSelect >> 4) << 8) / 1023.f;
+				}
+				// always push: the Final-pass constant or a previous poly's values must not leak in
+				const std::array<float, 6> pc = {
+						(float)scissorRect.offset.x,
+						(float)scissorRect.offset.y,
+						(float)scissorRect.offset.x + (float)scissorRect.extent.width,
+						(float)scissorRect.offset.y + (float)scissorRect.extent.height,
+						trilinearAlpha,
+						palette_index
+				};
+				cmdBuffer.pushConstants<float>(pipelineManager->GetPipelineLayout(), vk::ShaderStageFlagBits::eFragment, 0, pc);
+				(void)tileClip;
+				vk::Pipeline p = pipelineManager->GetPipeline(listType, false, poly, gpuPalette, dithering, true);
+				cmdBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, p);
+				if (poly.pcw.Texture)
+					descriptorSets.bindPerPolyDescriptorSetsArea1(cmdBuffer, poly, listType == ListType_Punch_Through);
+				cmdBuffer.drawIndexed(poly.count, 1, poly.first, 0, 0);
+			}
+		}
+		SetTileClip(cmdBuffer, 0, scissorRect);
+	}
 
 	const std::array<float, 6> pushConstants = { 1 - FPU_SHAD_SCALE.scale_factor / 256.f, 0, 0, 0, 0, 0 };
 	cmdBuffer.pushConstants<float>(pipelineManager->GetPipelineLayout(), vk::ShaderStageFlagBits::eFragment, 0, pushConstants);
@@ -363,6 +441,14 @@ bool Drawer::Draw(const Texture *fogTexture, const Texture *paletteTexture)
 	// Upload vertex and index buffers
 	VertexShaderUniforms vtxUniforms;
 	vtxUniforms.ndcMat = matrices.GetNormalMatrix();
+	{
+		// DavCast: vertex depth scale (see vertexDepth()), same sanitizing as the gles renderer
+		float maxZ = rendContext->fZ_max;
+		if ((s32&)maxZ < 0 || (u32&)maxZ > 0x49800000)
+			maxZ = 10 * 1024;
+		maxZ = maxZ * 1.001f / config::ExtraDepthScale;
+		vtxUniforms.depthScale = glm::vec4(maxZ > 0 ? 1.f / maxZ : 1.f, 0.f, 0.f, 0.f);
+	}
 
 	UploadMainBuffer(vtxUniforms, fragUniforms);
 
@@ -391,7 +477,8 @@ bool Drawer::Draw(const Texture *fogTexture, const Texture *paletteTexture)
 				current_pass.mvo_count - previous_pass.mvo_count, current_pass.autosort);
 		DrawList(cmdBuffer, ListType_Opaque, false, rendContext->global_param_op, previous_pass.op_count, current_pass.op_count);
 		DrawList(cmdBuffer, ListType_Punch_Through, false, rendContext->global_param_pt, previous_pass.pt_count, current_pass.pt_count);
-		DrawModVols(cmdBuffer, previous_pass.mvo_count, current_pass.mvo_count - previous_pass.mvo_count);
+		DrawModVols(cmdBuffer, previous_pass.mvo_count, current_pass.mvo_count - previous_pass.mvo_count,
+				previous_pass.op_count, current_pass.op_count, previous_pass.pt_count, current_pass.pt_count);
 		if (current_pass.autosort)
         {
 			if (!config::PerStripSorting)
@@ -515,7 +602,9 @@ vk::CommandBuffer TextureDrawer::BeginRenderPass()
 	const std::array<vk::ClearValue, 2> clear_colors = { vk::ClearColorValue(std::array<float, 4> { 0.f, 0.f, 0.f, 1.f }), vk::ClearDepthStencilValue { 0.f, 0 } };
 	commandBuffer.beginRenderPass(vk::RenderPassBeginInfo(rttPipelineManager->GetRenderPass(),	*framebuffers[GetCurrentImage()],
 			vk::Rect2D( { 0, 0 }, { width, height }), clear_colors), vk::SubpassContents::eInline);
-	commandBuffer.setViewport(0, vk::Viewport(0.0f, 0.0f, (float)width, (float)height, 1.0f, 0.0f));
+	// DavCast: with vertex depth (see vertexDepth()) the stored depth is z / max z: depth range (0, 1)
+	const bool vtxDepth = vertexDepth(!settings.platform.isNaomi2() && config::NativeDepthInterpolation);
+	commandBuffer.setViewport(0, vk::Viewport(0.0f, 0.0f, (float)width, (float)height, vtxDepth ? 0.0f : 1.0f, vtxDepth ? 1.0f : 0.0f));
 	Rect scissor = matrices.getBaseScissor();
 	baseScissor = vk::Rect2D(vk::Offset2D(scissor.origin.x, scissor.origin.y), vk::Extent2D(scissor.size.x, scissor.size.y));
 	commandBuffer.setScissor(0, baseScissor);
@@ -707,7 +796,9 @@ vk::CommandBuffer ScreenDrawer::BeginRenderPass()
 		currentCommandBuffer = commandBuffer;
 		renderPassStarted = true;
 	}
-	currentCommandBuffer.setViewport(0, vk::Viewport(0.0f, 0.0f, (float)viewport.width, (float)viewport.height, 1.0f, 0.0f));
+	// DavCast: with vertex depth (see vertexDepth()) the stored depth is z / max z: depth range (0, 1)
+	const bool vtxDepth = vertexDepth(!settings.platform.isNaomi2() && config::NativeDepthInterpolation);
+	currentCommandBuffer.setViewport(0, vk::Viewport(0.0f, 0.0f, (float)viewport.width, (float)viewport.height, vtxDepth ? 0.0f : 1.0f, vtxDepth ? 1.0f : 0.0f));
 
 	matrices.CalcMatrices(rendContext, viewport.width, viewport.height);
 

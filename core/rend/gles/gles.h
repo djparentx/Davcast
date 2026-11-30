@@ -216,6 +216,13 @@ protected:
 	void defineVtxAttribs() override;
 };
 
+// DavCast: second volume of two-volume polygons (col1, spc1, u1/v1)
+class MainVertexArrayArea1 final : public GlVertexArray
+{
+protected:
+	void defineVtxAttribs() override;
+};
+
 class ModvolVertexArray final : public GlVertexArray
 {
 protected:
@@ -252,6 +259,7 @@ struct gl_ctx
 	struct
 	{
 		MainVertexArray mainVAO;
+		MainVertexArrayArea1 mainVAO1;
 		ModvolVertexArray modvolVAO;
 		std::unique_ptr<GlBuffer> geometry;
 		std::unique_ptr<GlBuffer> modvols;
