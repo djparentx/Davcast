@@ -76,7 +76,8 @@ public:
 		V57,
 		V58,
 		V59,
-		Current = V59,
+		V60,	// DavCast: .m3u disc in the drive
+		Current = V60,
 
 		Next = Current + 1,
 	};

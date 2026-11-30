@@ -39,6 +39,32 @@ struct RuntimeBlockInfo
 
 	u32 relink_offset;
 	u32 relink_data;
+	// DavCast: link tag (mmuLinkTag: ASID | TLB epoch << 8) the branch/next link was made under, and the host
+	// offset from code of the exit's tag movz/movk (0: the exit has no tag compare)
+	u32 mmuBranchTag;
+	u32 mmuNextTag;
+	// DavCast: second tag of each linked exit (the previous one)
+	u32 mmuBranchTag2;
+	u32 mmuNextTag2;
+	u32 mmuBranchCmp;
+	u32 mmuNextCmp;
+	bool mmuInLinkedList;	// in the list of MMU-linked blocks
+	bool discarded = false;	// DavCast: Discard() was called (rdv_MmuRevalidate memo)
+	bool mmuSlots;	// exits were emitted with the fixed-size MMU slot (GenMmuExit)
+	u32 mmuLinkOffset;	// DavCast: entry for MMU links, after the pc check (links already set pc == vaddr)
+	// DavCast: MMU exit never links (target is a temp block); goes straight to no_update
+	bool mmuNoLinkBranch;
+	bool mmuNoLinkNext;
+	// DavCast: direct MMU accesses: host offset of the access, of its slow path, faults that weren't main RAM
+	struct MmuDirectSite
+	{
+		u32 fastOffset;
+		u32 slowOffset;
+		u32 ioHits;
+		bool write;
+	};
+	std::vector<MmuDirectSite> mmuDirect;
+	u32 mmuSlowStart;	// host offset of the first slow path (Relink must stay below it), 0 if none
 
 	BlockEndType BlockType;
 	bool has_jcond;
@@ -58,6 +84,8 @@ struct RuntimeBlockInfo
 	virtual u32 Relink() {
 		return 0;
 	}
+	// DavCast: rewrite the tag movz/movk of a linked MMU exit in place
+	virtual void MmuPatchTag(u32 cmpOffset, u32 tag, u32 tag2) {}
 	
 	void AddRef(const RuntimeBlockInfoPtr& other);
 	void RemRef(const RuntimeBlockInfoPtr& other);
@@ -79,6 +107,19 @@ void bm_Reset();
 void bm_ResetCache();
 void bm_ResetTempCache(bool full);
 void bm_Periodical_1s();
+// DavCast: MMU block linking. A linked exit to a translated target compares the link tag it was made under with
+// mmuLinkTag (ASID | TLB epoch << 8). A TLB change only bumps the epoch (mmuLinkTlbChanged); a link with an old
+// epoch is checked again the next time it runs (rdv_MmuRevalidate).
+void bm_MmuLinked(const RuntimeBlockInfoPtr& block);
+void bm_MmuUnlinkAll();
+void bm_MmuUnlinkBlock(const RuntimeBlockInfoPtr& block);
+extern u32 mmuLinkTag;
+constexpr u32 MMU_TAG_BL_OFFSET = 32;	// bytes from a linked exit's first tag movz to its bl mmuRevalidateStub
+void mmuLinkTagUpdate();
+void mmuLinkTlbChanged();
+// DavCast: self-modifying code cache of compiled temp block variants (MMU only)
+void bm_SmcCacheAdd(RuntimeBlockInfo *blk);
+DynarecCodeEntryPtr bm_SmcCacheInstall(u32 paddr, u32 vaddr, fpscr_t fpscr);
 
 void bm_Init();
 void bm_Term();
@@ -97,6 +138,7 @@ bool bm_RamWriteAccess(void *p);
 void bm_RamWriteAccess(u32 addr);
 void bm_LockPage(u32 addr, u32 size = PAGE_SIZE);
 void bm_UnlockPage(u32 addr, u32 size = PAGE_SIZE);
+bool bm_PageHasProtectedBlocks(u32 addr);
 u32 bm_getRamOffset(void *p);
 
 #else

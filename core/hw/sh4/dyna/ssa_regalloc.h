@@ -59,7 +59,7 @@ public:
 		{
 			FlushAllRegs(true);
 		}
-		else if (mmu_enabled() && (op->op == shop_readm || op->op == shop_writem || op->op == shop_pref))
+		else if (mmu_enabled() && !mmuLazyWriteback && (op->op == shop_readm || op->op == shop_writem || op->op == shop_pref))
 		{
 			FlushAllRegs(false);
 		}
@@ -255,6 +255,25 @@ public:
 		host_gregs.clear();
 	}
 
+	// DavCast: with the MMU on, memory ops don't force a write-back of the registers. The code generator writes back
+	// the dirty registers (DirtyRegs) on the paths that can raise a guest exception (memory slow paths, store queue).
+	bool mmuLazyWriteback = false;
+
+	bool IsDirty(Sh4RegType reg)
+	{
+		auto it = reg_alloced.find(reg);
+		return it != reg_alloced.end() && it->second.dirty;
+	}
+
+	// Allocated registers whose host register holds a value not yet written to the context
+	template<typename F>
+	void ForEachDirty(F f)
+	{
+		for (auto const& reg : reg_alloced)
+			if (reg.second.dirty)
+				f(reg.first, reg.second.host_reg, IsFloat(reg.first));
+	}
+
 	virtual void Preload(u32 reg, nreg_t nreg) = 0;
 	virtual void Writeback(u32 reg, nreg_t nreg) = 0;
 
@@ -416,7 +435,7 @@ private:
 			shil_opcode* op = &block->oplist[i];
 			// if a subsequent op needs all or some regs flushed to mem
 			// TODO we could look at the ifb op to optimize what to flush
-			if (op->op == shop_ifb || (mmu_enabled() && (op->op == shop_readm || op->op == shop_writem || op->op == shop_pref)))
+			if (op->op == shop_ifb || (mmu_enabled() && !mmuLazyWriteback && (op->op == shop_readm || op->op == shop_writem || op->op == shop_pref)))
 				return true;
 			if (op->op == shop_sync_sr && (/*reg == reg_sr_T ||*/ reg == reg_sr_status || (reg >= reg_r0 && reg <= reg_r7)
 					|| (reg >= reg_r0_Bank && reg <= reg_r7_Bank)))
@@ -545,6 +564,10 @@ private:
 				reg_alloced[spilled_reg].write_back = true;
 		}
 		verify(spilled_reg != Sh4RegType::NoReg);
+		// DavCast: lazy write-back: the value may still be needed in the context if a memory op raises an exception
+		// before the register is defined again, and its host register is reused
+		if (mmuLazyWriteback && reg_alloced[spilled_reg].dirty)
+			reg_alloced[spilled_reg].write_back = true;
 
 		if (source)
 			FlushReg(spilled_reg, true);

@@ -2,6 +2,7 @@
 #include "types.h"
 #include "hw/sh4/sh4_mmr.h"
 #include "hw/sh4/dyna/ngen.h"
+#include "hw/sh4/modules/mmuwin.h"
 
 //Translation Types
 //Opcode read
@@ -74,6 +75,26 @@ template<u32 translation_type>
 MmuError mmu_full_SQ(u32 va, u32& rv);
 
 #ifdef FAST_MMU
+// DavCast: translation without side effects (fastmmu.cpp), false if it would miss
+bool mmu_peek_translation(u32 va, u32& rv);
+
+// Instruction-side translation memo: direct-mapped, 4K pages, indexed by vpn & (size - 1).
+// Layout is read by the ARM64 no_update stub: { u32 vpn; u32 ppn_base }. Empty entries hold 0xFFFFFFFF.
+constexpr u32 MMU_INSTR_MEMO_SIZE = 4096;
+struct MmuInstrMemoEntry { u32 vpn; u32 ppn; };
+extern MmuInstrMemoEntry mmuInstrMemo[MMU_INSTR_MEMO_SIZE];
+
+// DavCast: store queue translation memo (sqWriteMmuFast): last 4K page translated for a pref, under this ASID.
+// Flushed with the instruction memo, which is flushed on every UTLB write and TLB flush.
+struct MmuSqMemo { u32 vpn; u32 asid; u32 base; };
+extern MmuSqMemo mmuSqMemo;
+
+static inline void mmuInstrMemoFlush()
+{
+	memset(mmuInstrMemo, 0xFF, sizeof(mmuInstrMemo));
+	mmuSqMemo.vpn = 0xFFFFFFFF;
+}
+
 static inline MmuError mmu_instruction_translation(u32 va, u32& rv)
 {
 	if (fast_reg_lut[va >> 29] != 0)
@@ -82,7 +103,22 @@ static inline MmuError mmu_instruction_translation(u32 va, u32& rv)
 		return MmuError::NONE;
 	}
 
-	return mmu_full_lookup(va, nullptr, rv);
+	MmuInstrMemoEntry& memo = mmuInstrMemo[(va >> 12) & (MMU_INSTR_MEMO_SIZE - 1)];
+	if (memo.vpn == (va >> 12))
+	{
+		rv = memo.ppn | (va & 0xfff);
+		return MmuError::NONE;
+	}
+
+	const TLB_Entry *entry;
+	MmuError err = mmu_full_lookup(va, &entry, rv);
+	if (err == MmuError::NONE && (entry->Data.SZ1 | entry->Data.SZ0) != 0)
+	{
+		// only pages >= 4K can be memoized at 4K granularity
+		memo.vpn = va >> 12;
+		memo.ppn = rv & ~0xfffu;
+	}
+	return err;
 }
 #else
 MmuError mmu_instruction_translation(u32 va, u32& rv);
@@ -115,6 +151,9 @@ u16 DYNACALL mmu_IReadMem16(u32 addr);
 template<typename T> void DYNACALL mmu_WriteMem(u32 adr, T data);
 
 void mmu_TranslateSQW(u32 adr, u32* out);
+// DavCast: store queue write with the MMU on that doesn't raise the guest exception: returns false on a translation
+// error (nothing written), the caller writes back its registers and calls the raising path (do_sqw_mmu_no_ex)
+bool DYNACALL sqWriteMmuFast(u32 dest, Sh4Context *ctx);
 
 #ifdef FAST_MMU
 // maps 4K virtual page number to physical address
@@ -122,6 +161,7 @@ extern u32 mmuAddressLUT[0x100000];
 
 static inline void mmuAddressLUTFlush(bool full)
 {
+	mmuInstrMemoFlush();
 	if (full)
 		memset(mmuAddressLUT, 0, sizeof(mmuAddressLUT) / 2);	// flush user memory
 	else
@@ -154,7 +194,10 @@ static inline u32 DYNACALL mmuDynarecLookup(u32 vaddr, u32 write, u32 pc)
 	}
 #ifdef FAST_MMU
 	if (vaddr >> 31 == 0)
+	{
 		mmuAddressLUT[vaddr >> 12] = paddr & ~0xfff;
+		mmuwin::onLutFill(vaddr, paddr);
+	}
 #endif
 
 	return paddr;

@@ -57,9 +57,20 @@ struct IdleLoop
 IdleLoop *match(const RuntimeBlockInfo *block);
 // Called by the generated code at the start of a matched block, after the block cycles have been subtracted
 void check(IdleLoop *loop, Sh4Context *ctx);
+
+// WinCE kernel idle loop. When the scheduler finds no thread to run, it calls OEMIdle with interrupts blocked,
+// then enables them and looks again:
+//     ldc r1,sr (SR.BL=1)   mov.b @r9,r0   tst r0,r0   bf resched   jsr @r8 (OEMIdle)   nop   bra loop
+// The Dreamcast OEMIdle is empty (rts; nop), so the CPU spins until an interrupt. Nothing but the time changes
+// until then: the time up to the next scheduler event is skipped.
+bool matchWince(const RuntimeBlockInfo *block);
+// Called by the generated code at the start of the "jsr @r8 (OEMIdle)" block
+void checkWince(Sh4Context *ctx);
 #else
 inline IdleLoop *match(const RuntimeBlockInfo *) { return nullptr; }
 inline void check(IdleLoop *, Sh4Context *) {}
+inline bool matchWince(const RuntimeBlockInfo *) { return false; }
+inline void checkWince(Sh4Context *) {}
 #endif
 
 }

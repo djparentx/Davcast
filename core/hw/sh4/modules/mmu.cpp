@@ -1,3 +1,4 @@
+#include "hw/sh4/dyna/blockmanager.h"
 #include "mmu.h"
 #include "hw/mem/addrspace.h"
 #include "hw/sh4/sh4_if.h"
@@ -439,6 +440,9 @@ retry_ITLB_Match:
 
 void mmu_set_state()
 {
+#ifdef FAST_MMU
+	mmuInstrMemoFlush();
+#endif
 	if (CCN_MMUCR.AT == 1)
 	{
 		// Detect if we're running Windows CE
@@ -457,10 +461,14 @@ void mmu_set_state()
 
 	SetMemoryHandlers();
 	setSqwHandler();
+	mmuwin::reset();
+	mmuLinkTagUpdate();
 }
 
 #ifdef FAST_MMU
 u32 mmuAddressLUT[0x100000];
+MmuInstrMemoEntry mmuInstrMemo[MMU_INSTR_MEMO_SIZE];
+MmuSqMemo mmuSqMemo = { 0xFFFFFFFF, 0, 0 };
 #endif
 
 void MMU_init()
@@ -481,6 +489,7 @@ void MMU_init()
 	}
 	mmu_set_state();
 #ifdef FAST_MMU
+	mmuInstrMemoFlush();
 	// pre-fill kernel memory
 	for (u32 vpn = std::size(mmuAddressLUT) / 2; vpn < std::size(mmuAddressLUT); vpn++)
 		mmuAddressLUT[vpn] = vpn << 12;
@@ -590,6 +599,9 @@ void mmu_deserialize(Deserializer& deser)
 
 	deser >> UTLB;
 	deser >> ITLB;
+#ifdef FAST_MMU
+	mmuInstrMemoFlush();
+#endif
 
 	deser >> sq_remap;
 	deser.skip(64 * 4, Deserializer::V23); // ITLB_LRU_USE

@@ -167,6 +167,7 @@ struct alignas(64) Sh4Context
 			int cycle_counter;
 
 			SQWriteFunc *doSqWrite;
+			u8 *mmuWinBase;	// DavCast: direct MMU window of the current ASID (mmuwin), kept in x27 by the arm64 dynarec
 		};
 		u64 raw[64];
 	};
