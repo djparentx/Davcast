@@ -47,6 +47,7 @@ using namespace vixl::aarch64;
 #include "blockmap.h"
 #include "idleskip.h"
 #include "hw/sh4/modules/mmuwin.h"
+#include "ui/perf_counters.h"
 #include <memory>
 #include "cfg/option.h"
 
@@ -90,6 +91,13 @@ constexpr int DirectRegCount = 9;		// w0 or w1, w19-w26
 constexpr int DirectValueCount = 17;	// DirectRegCount, then s8-s15
 static DynaCode *readDirectStub[4][DirectRegCount];
 static DynaCode *writeDirectStub[4][DirectRegCount][DirectValueCount];
+// DavCast: the same for accesses that faulted on area 7 (on-chip RAM, 7C000000-7FFFFFFF): the stub reads or writes
+// OnChipRAM itself when the address is in area 7 and CCR.ORA is set, else it goes to the generic slow path.
+// ocrReadStub/ocrWriteStub: address in w0 (and value in w1/x1), for accesses with a constant address.
+static DynaCode *ocrReadDirectStub[4][DirectRegCount];
+static DynaCode *ocrWriteDirectStub[4][DirectRegCount][DirectValueCount];
+static DynaCode *ocrReadStub[4];
+static DynaCode *ocrWriteStub[4];
 
 // w0/w1 -> 0, w19-w26 -> 1-8, else -1
 static int directRegIndex(u32 code, u32 base)
@@ -1393,8 +1401,17 @@ public:
 			DynaCode *entry = (DynaCode *)((u8 *)linked->code + linked->mmuLinkOffset);
 			if (fast_reg_lut[target >> 29] == 0)
 			{
-				Mov(x0, reinterpret_cast<uintptr_t>(&mmuLinkTag));
-				Ldr(w0, MemOperand(x0));
+				// DavCast: pc-relative load of mmuLinkTag (adrp + ldr) instead of a 64-bit address mov + ldr.
+				// The code is generated in place, so the RX address of the adrp is known here.
+				{
+					const uintptr_t tagAddr = reinterpret_cast<uintptr_t>(&mmuLinkTag);
+					const uintptr_t pcRx = reinterpret_cast<uintptr_t>(CC_RW2RX(GetCursorAddress<void *>()));
+					const int64_t pageDelta = (int64_t)(tagAddr >> 12) - (int64_t)(pcRx >> 12);
+					verify(pageDelta >= -(1 << 20) && pageDelta < (1 << 20));
+					vixl::ExactAssemblyScope scope(this, 2 * kInstructionSize);
+					adrp(x0, pageDelta);
+					ldr(w0, MemOperand(x0, tagAddr & 0xfff));
+				}
 				// block code offset: compiling, the buffer starts at the block; relinking, at code + relink_offset
 				const uintptr_t base = block->code == nullptr ? 0
 						: GetBuffer()->GetStartAddress<uintptr_t>() - reinterpret_cast<uintptr_t>(block->code);
@@ -2029,6 +2046,89 @@ public:
 			}
 		}
 
+		// DavCast: on-chip RAM access, address in w0, value in w1/x1. Uses x2, x3 only.
+		//   offset = ((addr >> (CCR.OIX ? 13 : 1)) & 0x1000) | (addr & 0xfff)	(see onChipRamOffset)
+		// Not area 7 or CCR.ORA clear: generic slow path (store queue check for 32/64-bit writes, like the direct stubs)
+		Label ocrReadLabel[4];
+		Label ocrWriteLabel[4];
+		for (int write = 0; write < 2; write++)
+		{
+			for (int size = 0; size < 4; size++)
+			{
+				Label& fallback = write ? (size == 2 ? writeStoreQueue32Label : size == 3 ? writeStoreQueue64Label : writeMemorySlowLabel[size])
+						: readMemorySlowLabel[size];
+				Bind(write ? &ocrWriteLabel[size] : &ocrReadLabel[size]);
+				Lsr(w2, w0, 26);
+				Cmp(w2, 0x1f);
+				B(&fallback, ne);
+				Mov(x2, reinterpret_cast<uintptr_t>(&CCN_CCR.reg_data));
+				Ldr(w2, MemOperand(x2));
+				Tbz(w2, 5, &fallback);		// CCR.ORA
+				Label oix1, offsetDone;
+				Tbnz(w2, 7, &oix1);		// CCR.OIX
+				Lsr(w3, w0, 1);
+				B(&offsetDone);
+				Bind(&oix1);
+				Lsr(w3, w0, 13);
+				Bind(&offsetDone);
+				And(w3, w3, 0x1000);
+				Bfxil(w3, w0, 0, 12);
+				Mov(x2, reinterpret_cast<uintptr_t>(getOnChipRam()));
+				const MemOperand mem(x2, x3);
+				if (!write)
+				{
+					switch (size)
+					{
+					case 0: Ldrsb(w0, mem); break;
+					case 1: Ldrsh(w0, mem); break;
+					case 2: Ldr(w0, mem); break;
+					case 3: Ldr(x0, mem); break;
+					}
+				}
+				else
+				{
+					switch (size)
+					{
+					case 0: Strb(w1, mem); break;
+					case 1: Strh(w1, mem); break;
+					case 2: Str(w1, mem); break;
+					case 3: Str(x1, mem); break;
+					}
+				}
+				Ret();
+			}
+		}
+		memset(ocrReadDirectStub, 0, sizeof(ocrReadDirectStub));
+		memset(ocrWriteDirectStub, 0, sizeof(ocrWriteDirectStub));
+		for (int a = 0; a < DirectRegCount; a++)
+		{
+			for (int size = 0; size < 4; size++)
+			{
+				ocrReadDirectStub[size][a] = GetCursorAddress<DynaCode *>();
+				if (a != 0)
+					Mov(w0, directRegs[a]);
+				B(&ocrReadLabel[size]);
+			}
+			for (int size = 0; size < 4; size++)
+			{
+				for (int v = 0; v < DirectValueCount; v++)
+				{
+					if (size == 3 && v != 0)
+						continue;	// 64-bit values are always in x1
+					if (size != 2 && v >= DirectRegCount)
+						continue;	// float values are always 32-bit
+					ocrWriteDirectStub[size][a][v] = GetCursorAddress<DynaCode *>();
+					if (a != 0)
+						Mov(w0, directRegs[a]);
+					if (v >= DirectRegCount)
+						Fmov(w1, valueFRegs[v - DirectRegCount]);
+					else if (v != 0)
+						Mov(w1, valueRegs[v]);
+					B(&ocrWriteLabel[size]);
+				}
+			}
+		}
+
 		FinalizeCode();
 		codeBuffer.advance(GetBuffer()->GetSizeInBytes());
 
@@ -2044,6 +2144,8 @@ public:
 		{
 			readMemorySlowStub[i] = GetLabelAddress<DynaCode *>(&readMemorySlowLabel[i]);
 			writeMemorySlowStub[i] = GetLabelAddress<DynaCode *>(&writeMemorySlowLabel[i]);
+			ocrReadStub[i] = GetLabelAddress<DynaCode *>(&ocrReadLabel[i]);
+			ocrWriteStub[i] = GetLabelAddress<DynaCode *>(&ocrWriteLabel[i]);
 		}
 		
 		// Flush and invalidate caches
@@ -2371,6 +2473,19 @@ private:
 					Fmov(regalloc.MapVRegister(op.rd, 1), w0);
 				else
 					Str(w0, sh4_context_mem_operand((Sh4RegType)(op.rd._reg + 1)));
+			}
+			else if (!mmu_enabled() && (addr >> 26) == 0x1f)
+			{
+				// DavCast: on-chip RAM: generated stub instead of the C handler (sign extends 8/16-bit values)
+				Mov(w0, addr);
+				GenCall(ocrReadStub[sizeIndex(op.size)]);
+				if (regalloc.IsAllocg(op.rd))
+					Mov(regalloc.MapRegister(op.rd), w0);
+				else
+				{
+					verify(regalloc.IsAllocf(op.rd));
+					Fmov(regalloc.MapVRegister(op.rd), w0);
+				}
 			}
 			else
 			{
@@ -2870,7 +2985,12 @@ private:
 			// Not RAM
 			Mov(w0, addr);
 			shil_param_to_host_reg(op.rs2, x1);
-			if (op.size == 8)
+			if (!mmu_enabled() && (addr >> 26) == 0x1f)
+			{
+				// DavCast: on-chip RAM: generated stub instead of the C handler (8-byte write in one store)
+				GenCall(ocrWriteStub[sizeIndex(op.size)]);
+			}
+			else if (op.size == 8)
 			{
 				// Need to call the handler twice
 				GenCallRuntime((void (*)())ptr);
@@ -3347,18 +3467,26 @@ public:
 		{
 			const int addrIdx = directRegIndex((prev_op >> 5) & 0x1F, 0);
 			verify(addrIdx >= 0);
+			// DavCast: without mmu the faulting host address is x27 + (sh4 address & 0x1fffffff), x27 being the
+			// memory base just after the context. 1C000000-1FFFFFFF: area 7 (or P4 through the mask): on-chip RAM stub,
+			// which checks the full address itself.
+			const uintptr_t ramBase = reinterpret_cast<uintptr_t>(sh4ctx) + sizeof(Sh4Context);
+			const uintptr_t hostAddr = reinterpret_cast<uintptr_t>(faultAddress);
+			const bool area7 = !mmu_enabled() && hostAddr >= ramBase + 0x1C000000 && hostAddr < ramBase + 0x20000000;
 			DynaCode *stub;
 			if (is_read)
 			{
-				stub = readDirectStub[sizeIndex(size)][addrIdx];
+				stub = (area7 ? ocrReadDirectStub : readDirectStub)[sizeIndex(size)][addrIdx];
 			}
 			else
 			{
 				const int valueIdx = is_fp ? (rt >= 8 && rt <= 15 ? DirectRegCount + rt - 8 : -1)
 						: size == 8 ? (rt == 1 ? 0 : -1) : directRegIndex(rt, 1);
 				verify(valueIdx >= 0);
-				stub = writeDirectStub[sizeIndex(size)][addrIdx][valueIdx];
+				stub = (area7 ? ocrWriteDirectStub : writeDirectStub)[sizeIndex(size)][addrIdx][valueIdx];
 			}
+			if (area7)
+				perf::onOcrRewrite();
 			verify(stub != nullptr);
 			u32 *code_rewrite = code_ptr - 1;
 			Arm64Assembler *assembler = new Arm64Assembler(*sh4ctx, *codeBuffer, code_rewrite);

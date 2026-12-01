@@ -78,6 +78,8 @@ void onTaFrame(bool skipped);
 void onBlockCompiled();
 void onCacheFlush();
 void onBlockCheckFail();
+// emulation thread: a faulting area 7 access was rewritten to call an on-chip RAM stub
+void onOcrRewrite();
 // emulation thread: sh4 cycles skipped by the wait loop skip
 void addIdleSkip(u32 cycles);
 void addAicaWait(double ms);
@@ -102,6 +104,7 @@ inline void onTaFrame(bool) {}
 inline void onBlockCompiled() {}
 inline void onCacheFlush() {}
 inline void onBlockCheckFail() {}
+inline void onOcrRewrite() {}
 inline void addIdleSkip(u32) {}
 inline void glStat(GlStat) {}
 #endif

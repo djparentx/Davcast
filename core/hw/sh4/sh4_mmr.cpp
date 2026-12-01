@@ -561,6 +561,12 @@ inline static u32 onChipRamOffset(u32 addr) {
 	return ((addr >> (CCN_CCR.OIX == 1 ? 13 : 1)) & 0x1000) | (addr & 0xfff);
 }
 
+// DavCast: for the arm64 dynarec on-chip RAM stubs
+u8 *getOnChipRam()
+{
+	return OnChipRAM.data();
+}
+
 template <class T>
 T DYNACALL ReadMem_area7_OCR(u32 addr)
 {

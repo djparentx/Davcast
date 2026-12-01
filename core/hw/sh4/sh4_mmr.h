@@ -7,6 +7,8 @@
 
 //For mem mapping
 void map_area7();
+// DavCast: on-chip RAM (8 KB), see ReadMem_area7_OCR
+u8 *getOnChipRam();
 void map_p4();
 
 void sh4_mmr_init();
