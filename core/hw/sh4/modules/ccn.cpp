@@ -10,6 +10,7 @@
 #include "hw/sh4/sh4_cache.h"
 #include "cfg/option.h"
 #include "emulator.h"
+#include "ui/perf_counters.h"
 
 CCNRegisters ccn;
 
@@ -69,6 +70,7 @@ static void CCN_MMUCR_write(u32 addr, u32 value)
 
 static void CCN_CCR_write(u32 addr, u32 value)
 {
+	perf::onCcrWrite();
 	CCN_CCR_type temp;
 	temp.reg_data = value & 0x89AF;
 

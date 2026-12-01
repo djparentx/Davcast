@@ -137,31 +137,6 @@ static void DYNACALL mmuDirectWrite(u32 vaddr, T data, u32 pc)
 }
 static_assert(offsetof(Sh4RCB, cntx) - offsetof(Sh4RCB, _pad) >= 8, "no room below Sh4Context");
 
-// DavCast: self-loop blocks (see compileBlock). Ops compiled inline that keep allocated registers in their
-// host registers (same list as blockmap.cpp isNative, without the ops that flush registers to the context)
-static bool loopSafeOp(shilop op)
-{
-	switch (op)
-	{
-	case shop_adc: case shop_add: case shop_and: case shop_cvt_f2i_t: case shop_cvt_i2f_n: case shop_cvt_i2f_z:
-	case shop_ext_s16: case shop_ext_s8: case shop_fabs: case shop_fadd: case shop_fdiv: case shop_fipr:
-	case shop_fmac: case shop_fmul: case shop_fneg: case shop_fsca: case shop_fseteq:
-	case shop_fsetgt: case shop_fsqrt: case shop_fsrra: case shop_fsub: case shop_ftrv:
-	case shop_jcond: case shop_mov32: case shop_mov64: case shop_mul_i32: case shop_mul_s16:
-	case shop_mul_s64: case shop_mul_u16: case shop_mul_u64: case shop_neg: case shop_negc: case shop_not:
-	case shop_or: case shop_pref: case shop_readm: case shop_rocl: case shop_rocr: case shop_ror:
-	case shop_sar: case shop_sbc: case shop_setab: case shop_setae: case shop_seteq: case shop_setge:
-	case shop_setgt: case shop_setpeq: case shop_shad: case shop_shl: case shop_shld: case shop_shr:
-	case shop_sub: case shop_swaplb: case shop_test: case shop_writem: case shop_xor: case shop_xtrct:
-		return true;
-	default:
-		return false;
-	}
-}
-
-// DavCast: diagnostics counters in Sh4Context::diagExits
-enum DiagExit { DiagExitStatic, DiagExitCondTaken, DiagExitCondNotTaken, DiagExitDynamic, DiagLoopIteration };
-
 static int sizeIndex(u32 size) {
 	return size == 1 ? 0 : size == 2 ? 1 : size == 4 ? 2 : 3;
 }
@@ -171,16 +146,6 @@ static bool fastFtrv()
 {
 	static const bool value = [] {
 		const char *env = getenv("DAVCAST_FAST_FTRV");
-		return env == nullptr || env[0] != '0';
-	}();
-	return value;
-}
-
-// DAVCAST_LOOPPIN=0: no self-loop register pinning (TEMPORARY, for A/B measurement)
-static bool loopPinEnabled()
-{
-	static const bool value = [] {
-		const char *env = getenv("DAVCAST_LOOPPIN");
 		return env == nullptr || env[0] != '0';
 	}();
 	return value;
@@ -384,8 +349,6 @@ public:
 		regalloc.DoAlloc(block);
 		// DavCast: lazy write-back needs every memory access to go through a direct access with a slow path
 		regalloc.mmuLazyWriteback = optimise && mmuDirect();
-		idleskip::IdleLoop *idleLoop = !mmu_enabled() ? idleskip::match(block) : nullptr;
-		const bool loopMode = optimise && idleLoop == nullptr && loopPinEnabled() && selfLoopEligible(block, force_checks);
 
 		// scheduler
 		if (ccInReg)
@@ -415,9 +378,9 @@ public:
 		// DavCast: wait loop skip
 		if (!mmu_enabled())
 		{
-			if (idleLoop != nullptr)
+			if (idleskip::IdleLoop *loop = idleskip::match(block))
 			{
-				Mov(x0, reinterpret_cast<uintptr_t>(idleLoop));
+				Mov(x0, reinterpret_cast<uintptr_t>(loop));
 				Mov(x1, x28);
 				GenCallRuntime(idleskip::check);
 			}
@@ -427,22 +390,6 @@ public:
 			// DavCast: WinCE kernel idle loop (GenCallRuntime saves and reloads the cycle counter)
 			Mov(x0, x28);
 			GenCallRuntime(idleskip::checkWince);
-		}
-
-		// DavCast: self-loop block: the loop-carried registers stay in host registers between iterations,
-		// loaded here once and written back when the loop exits
-		Label loopBody;
-		Label loopExit;
-		if (loopMode)
-		{
-			pinLoopRegs(block);
-			regalloc.ForEachPinned([&](Sh4RegType reg, u32 host, bool fp) {
-				if (fp)
-					regalloc.Preload_FPU(reg, (eFReg)host);
-				else
-					regalloc.Preload(reg, (eReg)host);
-			});
-			Bind(&loopBody);
 		}
 
 		for (size_t i = 0; i < block->oplist.size(); i++)
@@ -1243,28 +1190,6 @@ public:
 			}
 			regalloc.OpEnd(&op);
 		}
-		if (loopMode)
-		{
-			// Every other register has been written back by the last OpEnd. Same condition as RelinkBlock.
-			if (block->has_jcond)
-				Ldr(w11, sh4_context_mem_operand(&sh4ctx.jdyn));
-			else
-				Ldr(w11, sh4_context_mem_operand(&sh4ctx.sr.T));
-			Cmp(w11, block->BlockType & 1);
-			B(&loopExit, ne);
-			// out of cycles: leave through the normal exit, the linked entry calls the scheduler
-			Tbnz(w18, 31, &loopExit);
-			Sub(w18, w18, block->guest_cycles);
-			GenDiagCount(DiagLoopIteration);
-			B(&loopBody);
-			Bind(&loopExit);
-			regalloc.ForEachPinned([&](Sh4RegType reg, u32 host, bool fp) {
-				if (fp)
-					regalloc.Writeback_FPU(reg, (eFReg)host);
-				else
-					regalloc.Writeback(reg, (eReg)host);
-			});
-		}
 		regalloc.Cleanup();
 
 		block->relink_offset = (u32)GetBuffer()->GetCursorOffset();
@@ -1276,115 +1201,6 @@ public:
 
 		Finalize();
 		jitWriteProtect(codeBuffer, true);
-	}
-
-	// DavCast: self-loop block: conditional branch back to its own start, no mmu, no code check, only ops that keep
-	// allocated registers in host registers
-	bool selfLoopEligible(const RuntimeBlockInfo *block, bool force_checks)
-	{
-		if (mmu_enabled() || !ccInReg || force_checks || !block->read_only || block->temp_block)
-			return false;
-		if (block->BlockType != BET_Cond_0 && block->BlockType != BET_Cond_1)
-			return false;
-		if (block->BranchBlock != block->vaddr)
-			return false;
-		for (const shil_opcode& op : block->oplist)
-			if (!loopSafeOp(op.op))
-				return false;
-		return true;
-	}
-
-	// DavCast: pin up to 5 integer and 5 float registers (3 host registers of each kind are left to the allocator).
-	// Candidates: r0-r15, fr0-fr15, never part of a vector operand (vector ops work in the context), read before
-	// being written (saves a load per iteration) and/or written (saves a store per iteration).
-	void pinLoopRegs(const RuntimeBlockInfo *block)
-	{
-		constexpr int MaxPinned = 5;
-		constexpr u32 MaxAllocVec = 2;	// ALLOC_F64
-		u8 state[reg_fr_15 + 1] = {};	// 1: seen, 2: read before write, 4: written, 8: excluded
-		auto use = [&](const shil_param& p, bool write) {
-			if (!p.is_reg())
-				return;
-			for (u32 i = 0; i < p.count(); i++)
-			{
-				const u32 r = p._reg + i;
-				if (r > reg_fr_15 || (r > reg_r15 && r < reg_fr_0))
-					continue;
-				if (p.count() > MaxAllocVec)
-					state[r] |= 8;
-				if (!write && !(state[r] & 1))
-					state[r] |= 2;
-				if (write)
-					state[r] |= 4;
-				state[r] |= 1;
-			}
-		};
-		for (const shil_opcode& op : block->oplist)
-		{
-			use(op.rs1, false);
-			use(op.rs2, false);
-			use(op.rs3, false);
-			use(op.rd, true);
-			use(op.rd2, true);
-		}
-		for (int fp = 0; fp < 2; fp++)
-		{
-			std::vector<std::pair<int, u32>> cand;	// benefit, reg
-			const u32 first = fp ? reg_fr_0 : reg_r0;
-			const u32 last = fp ? reg_fr_15 : reg_r15;
-			for (u32 r = first; r <= last; r++)
-			{
-				if ((state[r] & 8) || !(state[r] & 1))
-					continue;
-				const int benefit = ((state[r] & 2) ? 1 : 0) + ((state[r] & 4) ? 1 : 0);
-				if (benefit > 0)
-					cand.push_back({ benefit, r });
-			}
-			std::stable_sort(cand.begin(), cand.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-			// each op must still find a host reg for every unpinned reg it uses (SpillReg can't take a pinned one)
-			const u32 freeRegs = regalloc.FreeHostRegs(fp);
-			std::vector<u32> pins;
-			auto opPressure = [&](const shil_opcode& op) {
-				u32 regs[10];
-				u32 n = 0;
-				for (const shil_param *p : { &op.rs1, &op.rs2, &op.rs3, &op.rd, &op.rd2 })
-				{
-					// same test as RegAlloc::AllocSourceReg/AllocDestReg: FMT_I32 -> int pool, other alloc'd params -> fp pool
-					if (!p->is_reg() || p->count() > MaxAllocVec || p->is_r32i() == (fp != 0))
-						continue;
-					for (u32 i = 0; i < p->count(); i++)
-					{
-						const u32 r = p->_reg + i;
-						if (std::find(pins.begin(), pins.end(), r) == pins.end() && std::find(regs, regs + n, r) == regs + n)
-							regs[n++] = r;
-					}
-				}
-				return n;
-			};
-			for (const auto& c : cand)
-			{
-				if ((int)pins.size() == MaxPinned || pins.size() == freeRegs)
-					break;
-				pins.push_back(c.second);
-				for (const shil_opcode& op : block->oplist)
-					if (opPressure(op) > freeRegs - pins.size())
-					{
-						pins.pop_back();
-						break;
-					}
-			}
-			for (u32 r : pins)
-				regalloc.Pin((Sh4RegType)r);
-		}
-	}
-
-	// DavCast: TEMPORARY diagnostics: sh4ctx.diagExits[idx]++ (uses x9)
-	void GenDiagCount(int idx)
-	{
-		const MemOperand mem = MemOperand(x28, (int)(offsetof(Sh4Context, diagExits) + idx * sizeof(u64)));
-		Ldr(x9, mem);
-		Add(x9, x9, 1);
-		Str(x9, mem);
 	}
 
 	void canonStart(const shil_opcode *op)
@@ -1642,7 +1458,6 @@ public:
 		case BET_StaticJump:
 		case BET_StaticCall:
 			// next_pc = block->BranchBlock;
-			GenDiagCount(DiagExitStatic);
 			if (block->mmuSlots)
 			{
 				GenMmuExit(block, block->BranchBlock, block->pBranchBlock, block->mmuBranchTag, block->mmuBranchTag2, &block->mmuBranchCmp,
@@ -1695,13 +1510,11 @@ public:
 				Label branch_not_taken;
 
 				B(ne, &branch_not_taken);
-				GenDiagCount(DiagExitCondTaken);
 				if (block->mmuSlots)
 				{
 					GenMmuExit(block, block->BranchBlock, block->pBranchBlock, block->mmuBranchTag, block->mmuBranchTag2, &block->mmuBranchCmp,
 							linkBlockBranchStub, block->temp_block || block->mmuNoLinkBranch);
 					Bind(&branch_not_taken);
-					GenDiagCount(DiagExitCondNotTaken);
 					GenMmuExit(block, block->NextBlock, block->pNextBlock, block->mmuNextTag, block->mmuNextTag2, &block->mmuNextCmp,
 							linkBlockNextStub, block->temp_block || block->mmuNoLinkNext);
 					break;
@@ -1735,7 +1548,6 @@ public:
 				}
 
 				Bind(&branch_not_taken);
-				GenDiagCount(DiagExitCondNotTaken);
 
 #ifndef NO_BLOCK_LINKING
 				if (block->pNextBlock != NULL)
@@ -1772,7 +1584,6 @@ public:
 		case BET_DynamicRet:
 			// next_pc = *jdyn;
 
-			GenDiagCount(DiagExitDynamic);
 			Str(w29, sh4_context_mem_operand(&sh4ctx.pc));
 			if (!mmu_enabled() && sh4ctx.CpuRunning)
 			{
@@ -1869,6 +1680,7 @@ public:
 		ccInReg = true;
 
 		// int arm64_intc_sched(u32 pc, int cycle_counter)
+		blockmap::onStubRegion("start", CC_RW2RX(GetCursorAddress<void *>()));	// DavCast: TEMPORARY diagnostics
 		arm64_intc_sched = GetCursorAddress<DynaCode *>();
 		verify((void *)arm64_intc_sched == codeBuffer.getBase());
 		B(&intc_sched);
@@ -1965,6 +1777,7 @@ public:
 		//
 		// void arm64_no_update()
 		//
+		blockmap::onStubRegion("no_update", CC_RW2RX(GetCursorAddress<void *>()));	// DavCast: TEMPORARY diagnostics
 		Bind(&no_update);				// next_pc _MUST_ be on w29
 
 		Ldr(w0, MemOperand(x28, offsetof(Sh4Context, CpuRunning)));
@@ -2018,6 +1831,7 @@ public:
 		}
 		Br(x0);
 
+		blockmap::onStubRegion("end_mainloop", CC_RW2RX(GetCursorAddress<void *>()));	// DavCast: TEMPORARY diagnostics
 		Bind(&end_mainloop);
 		ccSave();
 		if (mmu_enabled())
@@ -2039,6 +1853,7 @@ public:
 		//
 		// int arm64_intc_sched(u32 pc, u32 cycle_counter)
 		//
+		blockmap::onStubRegion("intc_sched", CC_RW2RX(GetCursorAddress<void *>()));	// DavCast: TEMPORARY diagnostics
 		Bind(&intc_sched);	// w0 is pc, w1 is cycle_counter (DavCast: in w18 if ccInReg, updated on return)
 
 		Str(w0, sh4_context_mem_operand(&sh4ctx.pc));
@@ -2071,6 +1886,7 @@ public:
 		// Exception handler
 		//
 		Label handleExceptionLabel;
+		blockmap::onStubRegion("exception", CC_RW2RX(GetCursorAddress<void *>()));	// DavCast: TEMPORARY diagnostics
 		Bind(&handleExceptionLabel);
 		if (mmu_enabled())
 		{
@@ -2108,6 +1924,7 @@ public:
 
 		// Block check fail
 		// w0: addr
+		blockmap::onStubRegion("blockcheckfail", CC_RW2RX(GetCursorAddress<void *>()));	// DavCast: TEMPORARY diagnostics
 		Bind(&blockCheckFailLabel);
 		GenCallRuntime(rdv_BlockCheckFail);
 		if (mmu_enabled())
@@ -2121,6 +1938,7 @@ public:
 		Br(x0);
 
 		// Block linking stubs
+		blockmap::onStubRegion("linkstubs", CC_RW2RX(GetCursorAddress<void *>()));	// DavCast: TEMPORARY diagnostics
 		linkBlockBranchStub = GetCursorAddress<DynaCode *>();
 		Label linkBlockShared;
 		Mov(w1, 1);
@@ -2140,6 +1958,7 @@ public:
 
 		// DavCast: linked MMU exit with a stale link tag. rdv_MmuRevalidate returns the target's RX link entry,
 		// or nullptr: no_update with the pc it stored
+		blockmap::onStubRegion("mmureval", CC_RW2RX(GetCursorAddress<void *>()));	// DavCast: TEMPORARY diagnostics
 		mmuRevalidateStub = GetCursorAddress<DynaCode *>();
 		Sub(x0, lr, 4);
 		GenCallRuntime(rdv_MmuRevalidate);
@@ -2152,6 +1971,7 @@ public:
 
 		// Store Queue write handlers
 		Label writeStoreQueue32Label;
+		blockmap::onStubRegion("storequeue", CC_RW2RX(GetCursorAddress<void *>()));	// DavCast: TEMPORARY diagnostics
 		Bind(&writeStoreQueue32Label);
 		Lsr(x7, x0, 26);
 		Cmp(x7, 0x38);
@@ -2169,6 +1989,7 @@ public:
 		Str(x1, MemOperand(x28, x0));
 		Ret();
 
+		blockmap::onStubRegion("slowpaths", CC_RW2RX(GetCursorAddress<void *>()));	// DavCast: TEMPORARY diagnostics
 		// DavCast: out-of-line slow path stubs for faulting fast memory accesses (see rewrite())
 		// Called with bl from the block: w0 is the sh4 address, w1/x1 the value to write.
 		// Tail branch so the handler returns directly to the block.
@@ -2193,6 +2014,7 @@ public:
 		Bind(&writeMemorySlowLabel[3]);
 		GenStubTailCall(addrspace::write64);
 
+		blockmap::onStubRegion("directstubs", CC_RW2RX(GetCursorAddress<void *>()));	// DavCast: TEMPORARY diagnostics
 		// DavCast: slow path stubs for the direct memory accesses.
 		// Called with bl from the block. Move the address to w0 and the value to w1/x1,
 		// then tail branch so the handler returns directly to the block.
@@ -2235,6 +2057,7 @@ public:
 			}
 		}
 
+		blockmap::onStubRegion("ocrstubs", CC_RW2RX(GetCursorAddress<void *>()));	// DavCast: TEMPORARY diagnostics
 		// DavCast: on-chip RAM access, address in w0, value in w1/x1. Uses x2, x3 only.
 		//   offset = ((addr >> (CCR.OIX ? 13 : 1)) & 0x1000) | (addr & 0xfff)	(see onChipRamOffset)
 		// Not area 7 or CCR.ORA clear: generic slow path (store queue check for 32/64-bit writes, like the direct stubs)
@@ -2287,6 +2110,7 @@ public:
 				Ret();
 			}
 		}
+		blockmap::onStubRegion("ocrdirectstubs", CC_RW2RX(GetCursorAddress<void *>()));	// DavCast: TEMPORARY diagnostics
 		memset(ocrReadDirectStub, 0, sizeof(ocrReadDirectStub));
 		memset(ocrWriteDirectStub, 0, sizeof(ocrWriteDirectStub));
 		for (int a = 0; a < DirectRegCount; a++)
@@ -2318,6 +2142,7 @@ public:
 			}
 		}
 
+		blockmap::onStubRegion("end", CC_RW2RX(GetCursorAddress<void *>()));	// DavCast: TEMPORARY diagnostics
 		FinalizeCode();
 		codeBuffer.advance(GetBuffer()->GetSizeInBytes());
 
@@ -2668,6 +2493,7 @@ private:
 				// DavCast: on-chip RAM: generated stub instead of the C handler (sign extends 8/16-bit values)
 				Mov(w0, addr);
 				GenCall(ocrReadStub[sizeIndex(op.size)]);
+				blockmap::onOcrSite("imm", addr, op.size, false);	// DavCast: TEMPORARY diagnostics
 				if (regalloc.IsAllocg(op.rd))
 					Mov(regalloc.MapRegister(op.rd), w0);
 				else
@@ -3178,6 +3004,7 @@ private:
 			{
 				// DavCast: on-chip RAM: generated stub instead of the C handler (8-byte write in one store)
 				GenCall(ocrWriteStub[sizeIndex(op.size)]);
+				blockmap::onOcrSite("imm", addr, op.size, true);	// DavCast: TEMPORARY diagnostics
 			}
 			else if (op.size == 8)
 			{
@@ -3675,7 +3502,10 @@ public:
 				stub = (area7 ? ocrWriteDirectStub : writeDirectStub)[sizeIndex(size)][addrIdx][valueIdx];
 			}
 			if (area7)
+			{
 				perf::onOcrRewrite();
+				blockmap::onOcrSite("fault", (u32)(hostAddr - ramBase), size, !is_read);	// DavCast: TEMPORARY diagnostics
+			}
 			verify(stub != nullptr);
 			u32 *code_rewrite = code_ptr - 1;
 			Arm64Assembler *assembler = new Arm64Assembler(*sh4ctx, *codeBuffer, code_rewrite);

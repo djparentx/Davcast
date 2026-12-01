@@ -40,8 +40,10 @@ static FILE *mapFile()
 		FILE *f = envEnabled("DAVCAST_DIAG_BLOCKMAP") ? fopen(MAP_PATH, "w") : nullptr;
 		if (f != nullptr)
 			fprintf(f, "# M <mainloop_start> <mainloop_end>\n"
+					"# S <stub_region_start> <name>\n"
+					"# O <imm|fault> <sh4_addr> <size> <r|w>\n"
 					"# B <rx_start> <rx_end> <guest_pc> <guest_ops> <shil_ops> <readm_const> <readm_reg> <writem_const> <writem_reg>"
-					" <fpu> <helper> <ifb> <block_type> <temp> <helper_names>\n");
+					" <fpu> <helper> <ifb> <block_type> <temp> <helper_names> <branch_pc> <next_pc>\n");
 		return f;
 	}();
 	return file;
@@ -101,6 +103,24 @@ void onMainloop(const void *start, const void *end)
 	fflush(f);
 }
 
+void onStubRegion(const char *name, const void *start)
+{
+	FILE *f = mapFile();
+	if (f == nullptr)
+		return;
+	fprintf(f, "S %016llx %s\n", (unsigned long long)(uintptr_t)start, name);
+	fflush(f);
+}
+
+void onOcrSite(const char *kind, u32 addr, u32 size, bool write)
+{
+	FILE *f = mapFile();
+	if (f == nullptr)
+		return;
+	fprintf(f, "O %s %08x %u %c\n", kind, addr, size, write ? 'w' : 'r');
+	fflush(f);
+}
+
 void onBlock(const RuntimeBlockInfo *block, const void *rxCode)
 {
 	FILE *f = mapFile();
@@ -131,11 +151,11 @@ void onBlock(const RuntimeBlockInfo *block, const void *rxCode)
 		names = "-";
 
 	const uintptr_t start = (uintptr_t)rxCode;
-	fprintf(f, "B %016llx %016llx %08x %4u %4u %3u %3u %3u %3u %3u %3u %3u %08x %u %s\n",
+	fprintf(f, "B %016llx %016llx %08x %4u %4u %3u %3u %3u %3u %3u %3u %3u %08x %u %s %08x %08x\n",
 			(unsigned long long)start, (unsigned long long)(start + block->host_code_size),
 			block->vaddr, block->guest_opcodes, (u32)block->oplist.size(),
 			readmConst, readmReg, writemConst, writemReg, fpu, helper, ifb,
-			(u32)block->BlockType, block->temp_block ? 1 : 0, names.c_str());
+			(u32)block->BlockType, block->temp_block ? 1 : 0, names.c_str(), block->BranchBlock, block->NextBlock);
 	fflush(f);
 
 	FILE *d = dumpFile();

@@ -29,8 +29,14 @@ namespace blockmap
 void onMainloop(const void *start, const void *end);
 // Called after a block has been compiled
 void onBlock(const RuntimeBlockInfo *block, const void *rxCode);
+// Called while the main loop is generated: start of a named group of stubs (it ends where the next one starts)
+void onStubRegion(const char *name, const void *start);
+// On-chip RAM access site: addr is the full sh4 address (kind "imm") or the 29-bit address of the first fault (kind "fault")
+void onOcrSite(const char *kind, u32 addr, u32 size, bool write);
 #else
 inline void onMainloop(const void *, const void *) {}
 inline void onBlock(const RuntimeBlockInfo *, const void *) {}
+inline void onStubRegion(const char *, const void *) {}
+inline void onOcrSite(const char *, u32, u32, bool) {}
 #endif
 }
