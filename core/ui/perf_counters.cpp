@@ -18,6 +18,7 @@
 #include "types.h"
 #include "hw/sh4/sh4_sched.h"
 #include "hw/sh4/modules/mmu_stats.h"
+#include "hw/sh4/sh4_if.h"
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -86,6 +87,9 @@ static float fps;
 static float finishAvg, processAvg, renderAvg, osdAvg, texUpdateAvg, texUploadAvg, texUpdatesPerFrame;
 static float emuRenderWaitPct, emuAudioWaitPct;
 static u32 taFramesSec, taSkippedSec, renderedSec, compiledSec, flushesSec, checkFailsSec, ocrSitesSec;
+// TEMPORARY diagnostics: block exits per second (Sh4Context::diagExits, counted by the arm64 dynarec)
+static u64 lastDiagExits[5];
+static u32 diagExitsSec[5];
 static u32 cpuMHz, gpuMHz, dmcMHz;
 static float aicaCpuPct, aicaWaitPct;
 static u32 aicaWaitsSec;
@@ -144,7 +148,7 @@ static void writeDiagLog()
 		{
 			diagStart = Clock::now();
 			fprintf(diagLog, "glFinish before swap: %s\n", diagFinishEnabled() ? "ON" : "OFF");
-			fprintf(diagLog, "%7s %6s %6s %8s %8s %6s %7s %6s %7s %8s %8s %7s %7s %8s %8s %6s %5s %7s %7s %6s %6s %5s %5s %5s %5s %5s %5s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %8s %8s %8s %7s %6s %8s %7s %7s %6s %7s %7s %6s\n",
+			fprintf(diagLog, "%7s %6s %6s %8s %8s %6s %7s %6s %7s %8s %8s %7s %7s %8s %8s %6s %5s %7s %7s %6s %6s %5s %5s %5s %5s %5s %5s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %8s %8s %8s %7s %6s %8s %7s %7s %6s %7s %7s %6s %8s %8s %8s %8s %8s\n",
 					"time_s", "fps", "speed%", "frm_avg", "frm_max",
 					"emu%", "emu_ms", "rend%", "rend_ms",
 					"pres_avg", "pres_max", "sync_ms", "finish",
@@ -156,13 +160,13 @@ static void writeDiagLog()
 					"cpuMHz", "gpuMHz", "dmcMHz",
 					"aica%", "aicaw%", "aicw/s",
 					"draws", "polys", "pskip", "prog", "texb", "texp", "texpf", "unif", "state",
-					"bmv/s", "itr/s", "dtr/s", "sq/s", "lru%", "h4k/s", "h64k/s", "h1m/s", "chain", "miss/s", "wince/s", "ocrs");
+					"bmv/s", "itr/s", "dtr/s", "sq/s", "lru%", "h4k/s", "h64k/s", "h1m/s", "chain", "miss/s", "wince/s", "ocrs", "xst/s", "xbt/s", "xbn/s", "xdy/s", "loop/s");
 		}
 	}
 	if (diagLog == nullptr)
 		return;
 	const double t = std::chrono::duration<double>(Clock::now() - diagStart).count();
-	fprintf(diagLog, "%7.1f %6.1f %6.1f %8.2f %8.2f %6.1f %7.2f %6.1f %7.2f %8.2f %8.2f %7.2f %7.2f %8.2f %8.2f %6.2f %5.1f %7.2f %7.2f %6.1f %6.1f %5u %5u %5u %5u %5u %5u %6.1f %6u %6u %6u %6.1f %6.1f %6u %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %8u %8u %8u %7u %6.1f %8u %7u %7u %6.2f %7u %7u %6u\n",
+	fprintf(diagLog, "%7.1f %6.1f %6.1f %8.2f %8.2f %6.1f %7.2f %6.1f %7.2f %8.2f %8.2f %7.2f %7.2f %8.2f %8.2f %6.2f %5.1f %7.2f %7.2f %6.1f %6.1f %5u %5u %5u %5u %5u %5u %6.1f %6u %6u %6u %6.1f %6.1f %6u %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %8u %8u %8u %7u %6.1f %8u %7u %7u %6.2f %7u %7u %6u %8u %8u %8u %8u %8u\n",
 			t, fps, speed, avgFrameTime, maxFrameTime,
 			emuCpuUsage, emuCpuTime, rendCpuUsage, rendCpuTime,
 			presentAvg, presentMax, syncWaitAvg, finishAvg,
@@ -176,7 +180,8 @@ static void writeDiagLog()
 			glStatAvg[GlDraw], glStatAvg[GlPoly], glStatAvg[GlPolySkip], glStatAvg[GlProgram], glStatAvg[GlTexBind],
 			glStatAvg[GlTexParam], glStatAvg[GlTexParamF], glStatAvg[GlUniform], glStatAvg[GlState],
 			mmuBmvSec, mmuItrSec, mmuDtrSec, mmuSqSec, mmuLruPct, mmuH4kSec, mmuH64kSec, mmuH1mSec,
-			mmuChainAvg, mmuMissSec, mmuWinceSec, ocrSitesSec);
+			mmuChainAvg, mmuMissSec, mmuWinceSec, ocrSitesSec,
+			diagExitsSec[0], diagExitsSec[1], diagExitsSec[2], diagExitsSec[3], diagExitsSec[4]);
 	fflush(diagLog);
 }
 
@@ -283,6 +288,12 @@ void onFrame()
 	flushesSec = (u32)(cacheFlushes.exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
 	checkFailsSec = (u32)(blockCheckFails.exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
 	ocrSitesSec = (u32)(ocrRewrites.exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
+	for (int i = 0; i < 5; i++)
+	{
+		const u64 v = p_sh4rcb != nullptr ? p_sh4rcb->cntx.diagExits[i] : 0;
+		diagExitsSec[i] = v >= lastDiagExits[i] ? (u32)((v - lastDiagExits[i]) / intervalSec + 0.5) : 0;
+		lastDiagExits[i] = v;
+	}
 	// sh4 cycles are counted at 200 MHz whatever the Sh4Clock setting
 	idleSkipPct = (float)(idleSkipCycles.exchange(0, std::memory_order_relaxed) / (200e6 * intervalSec) * 100.0);
 	aicaWaitPct = (float)((double)aicaWaitNs.exchange(0, std::memory_order_relaxed) / 1000000.0 / intervalMs * 100.0);

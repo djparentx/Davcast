@@ -250,6 +250,7 @@ public:
 		FlushAllRegs(true);
 		verify(reg_alloced.empty());
 		verify(pending_flushes.empty());
+		pinned.clear();
 		block = NULL;
 		host_fregs.clear();
 		host_gregs.clear();
@@ -272,6 +273,53 @@ public:
 		for (auto const& reg : reg_alloced)
 			if (reg.second.dirty)
 				f(reg.first, reg.second.host_reg, IsFloat(reg.first));
+	}
+
+	// DavCast: self-loop blocks. A pinned register gets a host register for the whole block (taken from the pool):
+	// no preload at its first use and no write-back, the code generator loads it before the loop and stores it after.
+	// Call after DoAlloc and before the first op. Returns false if no host register is left.
+	bool Pin(Sh4RegType reg)
+	{
+		verify(reg_alloced.count(reg) == 0);
+		u32 host_reg;
+		if (IsFloat(reg))
+		{
+			if (host_fregs.empty())
+				return false;
+			host_reg = host_fregs.back();
+			host_fregs.pop_back();
+		}
+		else
+		{
+			if (host_gregs.empty())
+				return false;
+			host_reg = host_gregs.back();
+			host_gregs.pop_back();
+		}
+		reg_alloced[reg] = { host_reg, 0, false, false };
+		pinned.push_back(reg);
+		return true;
+	}
+
+	u32 FreeHostRegs(bool fp) const
+	{
+		return fp ? host_fregs.size() : host_gregs.size();
+	}
+
+	bool IsPinned(Sh4RegType reg) const
+	{
+		for (Sh4RegType r : pinned)
+			if (r == reg)
+				return true;
+		return false;
+	}
+
+	// f(sh4 reg, host reg, is float)
+	template<typename F>
+	void ForEachPinned(F f)
+	{
+		for (Sh4RegType reg : pinned)
+			f(reg, reg_alloced[reg].host_reg, IsFloat(reg));
 	}
 
 	virtual void Preload(u32 reg, nreg_t nreg) = 0;
@@ -498,7 +546,8 @@ private:
 			{
 				reg_alloc& reg = reg_alloced[sh4reg];
 				verify(!reg.write_back);
-				reg.write_back = NeedsWriteBack(sh4reg, param.version[i]);
+				// DavCast: a pinned register stays in its host register for the whole block, written back by the code generator
+				reg.write_back = IsPinned(sh4reg) ? false : NeedsWriteBack(sh4reg, param.version[i]);
 				reg.dirty = true;
 				reg.version = param.version[i];
 			}
@@ -514,6 +563,9 @@ private:
 		for (auto const& reg : reg_alloced)
 		{
 			if (IsFloat(reg.first) != freg)
+				continue;
+			// DavCast: pinned registers are never spilled
+			if (IsPinned(reg.first))
 				continue;
 			// Don't spill already spilled regs
 			bool pending = false;
@@ -681,6 +733,7 @@ private:
 	std::deque<nregf_t> host_fregs;
 	std::vector<Sh4RegType> pending_flushes;
 	std::map<Sh4RegType, reg_alloc> reg_alloced;
+	std::vector<Sh4RegType> pinned;	// DavCast
 	int opnum = 0;
 
 	bool final_opend = false;

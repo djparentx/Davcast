@@ -137,6 +137,31 @@ static void DYNACALL mmuDirectWrite(u32 vaddr, T data, u32 pc)
 }
 static_assert(offsetof(Sh4RCB, cntx) - offsetof(Sh4RCB, _pad) >= 8, "no room below Sh4Context");
 
+// DavCast: self-loop blocks (see compileBlock). Ops compiled inline that keep allocated registers in their
+// host registers (same list as blockmap.cpp isNative, without the ops that flush registers to the context)
+static bool loopSafeOp(shilop op)
+{
+	switch (op)
+	{
+	case shop_adc: case shop_add: case shop_and: case shop_cvt_f2i_t: case shop_cvt_i2f_n: case shop_cvt_i2f_z:
+	case shop_ext_s16: case shop_ext_s8: case shop_fabs: case shop_fadd: case shop_fdiv: case shop_fipr:
+	case shop_fmac: case shop_fmul: case shop_fneg: case shop_fsca: case shop_fseteq:
+	case shop_fsetgt: case shop_fsqrt: case shop_fsrra: case shop_fsub: case shop_ftrv:
+	case shop_jcond: case shop_mov32: case shop_mov64: case shop_mul_i32: case shop_mul_s16:
+	case shop_mul_s64: case shop_mul_u16: case shop_mul_u64: case shop_neg: case shop_negc: case shop_not:
+	case shop_or: case shop_pref: case shop_readm: case shop_rocl: case shop_rocr: case shop_ror:
+	case shop_sar: case shop_sbc: case shop_setab: case shop_setae: case shop_seteq: case shop_setge:
+	case shop_setgt: case shop_setpeq: case shop_shad: case shop_shl: case shop_shld: case shop_shr:
+	case shop_sub: case shop_swaplb: case shop_test: case shop_writem: case shop_xor: case shop_xtrct:
+		return true;
+	default:
+		return false;
+	}
+}
+
+// DavCast: diagnostics counters in Sh4Context::diagExits
+enum DiagExit { DiagExitStatic, DiagExitCondTaken, DiagExitCondNotTaken, DiagExitDynamic, DiagLoopIteration };
+
 static int sizeIndex(u32 size) {
 	return size == 1 ? 0 : size == 2 ? 1 : size == 4 ? 2 : 3;
 }
@@ -349,6 +374,8 @@ public:
 		regalloc.DoAlloc(block);
 		// DavCast: lazy write-back needs every memory access to go through a direct access with a slow path
 		regalloc.mmuLazyWriteback = optimise && mmuDirect();
+		idleskip::IdleLoop *idleLoop = !mmu_enabled() ? idleskip::match(block) : nullptr;
+		const bool loopMode = optimise && idleLoop == nullptr && selfLoopEligible(block, force_checks);
 
 		// scheduler
 		if (ccInReg)
@@ -378,9 +405,9 @@ public:
 		// DavCast: wait loop skip
 		if (!mmu_enabled())
 		{
-			if (idleskip::IdleLoop *loop = idleskip::match(block))
+			if (idleLoop != nullptr)
 			{
-				Mov(x0, reinterpret_cast<uintptr_t>(loop));
+				Mov(x0, reinterpret_cast<uintptr_t>(idleLoop));
 				Mov(x1, x28);
 				GenCallRuntime(idleskip::check);
 			}
@@ -390,6 +417,22 @@ public:
 			// DavCast: WinCE kernel idle loop (GenCallRuntime saves and reloads the cycle counter)
 			Mov(x0, x28);
 			GenCallRuntime(idleskip::checkWince);
+		}
+
+		// DavCast: self-loop block: the loop-carried registers stay in host registers between iterations,
+		// loaded here once and written back when the loop exits
+		Label loopBody;
+		Label loopExit;
+		if (loopMode)
+		{
+			pinLoopRegs(block);
+			regalloc.ForEachPinned([&](Sh4RegType reg, u32 host, bool fp) {
+				if (fp)
+					regalloc.Preload_FPU(reg, (eFReg)host);
+				else
+					regalloc.Preload(reg, (eReg)host);
+			});
+			Bind(&loopBody);
 		}
 
 		for (size_t i = 0; i < block->oplist.size(); i++)
@@ -1190,6 +1233,28 @@ public:
 			}
 			regalloc.OpEnd(&op);
 		}
+		if (loopMode)
+		{
+			// Every other register has been written back by the last OpEnd. Same condition as RelinkBlock.
+			if (block->has_jcond)
+				Ldr(w11, sh4_context_mem_operand(&sh4ctx.jdyn));
+			else
+				Ldr(w11, sh4_context_mem_operand(&sh4ctx.sr.T));
+			Cmp(w11, block->BlockType & 1);
+			B(&loopExit, ne);
+			// out of cycles: leave through the normal exit, the linked entry calls the scheduler
+			Tbnz(w18, 31, &loopExit);
+			Sub(w18, w18, block->guest_cycles);
+			GenDiagCount(DiagLoopIteration);
+			B(&loopBody);
+			Bind(&loopExit);
+			regalloc.ForEachPinned([&](Sh4RegType reg, u32 host, bool fp) {
+				if (fp)
+					regalloc.Writeback_FPU(reg, (eFReg)host);
+				else
+					regalloc.Writeback(reg, (eReg)host);
+			});
+		}
 		regalloc.Cleanup();
 
 		block->relink_offset = (u32)GetBuffer()->GetCursorOffset();
@@ -1201,6 +1266,115 @@ public:
 
 		Finalize();
 		jitWriteProtect(codeBuffer, true);
+	}
+
+	// DavCast: self-loop block: conditional branch back to its own start, no mmu, no code check, only ops that keep
+	// allocated registers in host registers
+	bool selfLoopEligible(const RuntimeBlockInfo *block, bool force_checks)
+	{
+		if (mmu_enabled() || !ccInReg || force_checks || !block->read_only || block->temp_block)
+			return false;
+		if (block->BlockType != BET_Cond_0 && block->BlockType != BET_Cond_1)
+			return false;
+		if (block->BranchBlock != block->vaddr)
+			return false;
+		for (const shil_opcode& op : block->oplist)
+			if (!loopSafeOp(op.op))
+				return false;
+		return true;
+	}
+
+	// DavCast: pin up to 5 integer and 5 float registers (3 host registers of each kind are left to the allocator).
+	// Candidates: r0-r15, fr0-fr15, never part of a vector operand (vector ops work in the context), read before
+	// being written (saves a load per iteration) and/or written (saves a store per iteration).
+	void pinLoopRegs(const RuntimeBlockInfo *block)
+	{
+		constexpr int MaxPinned = 5;
+		constexpr u32 MaxAllocVec = 2;	// ALLOC_F64
+		u8 state[reg_fr_15 + 1] = {};	// 1: seen, 2: read before write, 4: written, 8: excluded
+		auto use = [&](const shil_param& p, bool write) {
+			if (!p.is_reg())
+				return;
+			for (u32 i = 0; i < p.count(); i++)
+			{
+				const u32 r = p._reg + i;
+				if (r > reg_fr_15 || (r > reg_r15 && r < reg_fr_0))
+					continue;
+				if (p.count() > MaxAllocVec)
+					state[r] |= 8;
+				if (!write && !(state[r] & 1))
+					state[r] |= 2;
+				if (write)
+					state[r] |= 4;
+				state[r] |= 1;
+			}
+		};
+		for (const shil_opcode& op : block->oplist)
+		{
+			use(op.rs1, false);
+			use(op.rs2, false);
+			use(op.rs3, false);
+			use(op.rd, true);
+			use(op.rd2, true);
+		}
+		for (int fp = 0; fp < 2; fp++)
+		{
+			std::vector<std::pair<int, u32>> cand;	// benefit, reg
+			const u32 first = fp ? reg_fr_0 : reg_r0;
+			const u32 last = fp ? reg_fr_15 : reg_r15;
+			for (u32 r = first; r <= last; r++)
+			{
+				if ((state[r] & 8) || !(state[r] & 1))
+					continue;
+				const int benefit = ((state[r] & 2) ? 1 : 0) + ((state[r] & 4) ? 1 : 0);
+				if (benefit > 0)
+					cand.push_back({ benefit, r });
+			}
+			std::stable_sort(cand.begin(), cand.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+			// each op must still find a host reg for every unpinned reg it uses (SpillReg can't take a pinned one)
+			const u32 freeRegs = regalloc.FreeHostRegs(fp);
+			std::vector<u32> pins;
+			auto opPressure = [&](const shil_opcode& op) {
+				u32 regs[10];
+				u32 n = 0;
+				for (const shil_param *p : { &op.rs1, &op.rs2, &op.rs3, &op.rd, &op.rd2 })
+				{
+					// same test as RegAlloc::AllocSourceReg/AllocDestReg: FMT_I32 -> int pool, other alloc'd params -> fp pool
+					if (!p->is_reg() || p->count() > MaxAllocVec || p->is_r32i() == (fp != 0))
+						continue;
+					for (u32 i = 0; i < p->count(); i++)
+					{
+						const u32 r = p->_reg + i;
+						if (std::find(pins.begin(), pins.end(), r) == pins.end() && std::find(regs, regs + n, r) == regs + n)
+							regs[n++] = r;
+					}
+				}
+				return n;
+			};
+			for (const auto& c : cand)
+			{
+				if ((int)pins.size() == MaxPinned || pins.size() == freeRegs)
+					break;
+				pins.push_back(c.second);
+				for (const shil_opcode& op : block->oplist)
+					if (opPressure(op) > freeRegs - pins.size())
+					{
+						pins.pop_back();
+						break;
+					}
+			}
+			for (u32 r : pins)
+				regalloc.Pin((Sh4RegType)r);
+		}
+	}
+
+	// DavCast: TEMPORARY diagnostics: sh4ctx.diagExits[idx]++ (uses x9)
+	void GenDiagCount(int idx)
+	{
+		const MemOperand mem = MemOperand(x28, (int)(offsetof(Sh4Context, diagExits) + idx * sizeof(u64)));
+		Ldr(x9, mem);
+		Add(x9, x9, 1);
+		Str(x9, mem);
 	}
 
 	void canonStart(const shil_opcode *op)
@@ -1458,6 +1632,7 @@ public:
 		case BET_StaticJump:
 		case BET_StaticCall:
 			// next_pc = block->BranchBlock;
+			GenDiagCount(DiagExitStatic);
 			if (block->mmuSlots)
 			{
 				GenMmuExit(block, block->BranchBlock, block->pBranchBlock, block->mmuBranchTag, block->mmuBranchTag2, &block->mmuBranchCmp,
@@ -1510,11 +1685,13 @@ public:
 				Label branch_not_taken;
 
 				B(ne, &branch_not_taken);
+				GenDiagCount(DiagExitCondTaken);
 				if (block->mmuSlots)
 				{
 					GenMmuExit(block, block->BranchBlock, block->pBranchBlock, block->mmuBranchTag, block->mmuBranchTag2, &block->mmuBranchCmp,
 							linkBlockBranchStub, block->temp_block || block->mmuNoLinkBranch);
 					Bind(&branch_not_taken);
+					GenDiagCount(DiagExitCondNotTaken);
 					GenMmuExit(block, block->NextBlock, block->pNextBlock, block->mmuNextTag, block->mmuNextTag2, &block->mmuNextCmp,
 							linkBlockNextStub, block->temp_block || block->mmuNoLinkNext);
 					break;
@@ -1548,6 +1725,7 @@ public:
 				}
 
 				Bind(&branch_not_taken);
+				GenDiagCount(DiagExitCondNotTaken);
 
 #ifndef NO_BLOCK_LINKING
 				if (block->pNextBlock != NULL)
@@ -1584,6 +1762,7 @@ public:
 		case BET_DynamicRet:
 			// next_pc = *jdyn;
 
+			GenDiagCount(DiagExitDynamic);
 			Str(w29, sh4_context_mem_operand(&sh4ctx.pc));
 			if (!mmu_enabled() && sh4ctx.CpuRunning)
 			{

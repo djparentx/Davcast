@@ -168,6 +168,9 @@ struct alignas(64) Sh4Context
 
 			SQWriteFunc *doSqWrite;
 			u8 *mmuWinBase;	// DavCast: direct MMU window of the current ASID (mmuwin), kept in x27 by the arm64 dynarec
+			// DavCast: TEMPORARY diagnostics, counted by arm64 generated code: block exits (static, conditional taken,
+			// conditional not taken, dynamic) and self-loop iterations that stayed in their block
+			u64 diagExits[5];
 		};
 		u64 raw[64];
 	};
