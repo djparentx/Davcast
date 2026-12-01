@@ -176,6 +176,16 @@ static bool fastFtrv()
 	return value;
 }
 
+// DAVCAST_LOOPPIN=0: no self-loop register pinning (TEMPORARY, for A/B measurement)
+static bool loopPinEnabled()
+{
+	static const bool value = [] {
+		const char *env = getenv("DAVCAST_LOOPPIN");
+		return env == nullptr || env[0] != '0';
+	}();
+	return value;
+}
+
 static void jitWriteProtect(Sh4CodeBuffer &codeBuffer, bool enable)
 {
 #ifdef TARGET_IPHONE
@@ -375,7 +385,7 @@ public:
 		// DavCast: lazy write-back needs every memory access to go through a direct access with a slow path
 		regalloc.mmuLazyWriteback = optimise && mmuDirect();
 		idleskip::IdleLoop *idleLoop = !mmu_enabled() ? idleskip::match(block) : nullptr;
-		const bool loopMode = optimise && idleLoop == nullptr && selfLoopEligible(block, force_checks);
+		const bool loopMode = optimise && idleLoop == nullptr && loopPinEnabled() && selfLoopEligible(block, force_checks);
 
 		// scheduler
 		if (ccInReg)
