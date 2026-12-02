@@ -46,7 +46,7 @@ static FILE *mapFile()
 					"# O nomap <addr29> <reason>\n"
 					"# C <ccr_value>\n"
 					"# B <rx_start> <rx_end> <guest_pc> <guest_ops> <shil_ops> <readm_const> <readm_reg> <writem_const> <writem_reg>"
-					" <fpu> <helper> <ifb> <block_type> <temp> <helper_names> <branch_pc> <next_pc>\n");
+					" <fpu> <helper> <ifb> <block_type> <temp> <helper_names> <branch_pc> <next_pc> <slow_mem>\n");
 		return f;
 	}();
 	return file;
@@ -151,7 +151,7 @@ void onCcrWrite(u32 value)
 	fflush(f);
 }
 
-void onBlock(const RuntimeBlockInfo *block, const void *rxCode)
+void onBlock(const RuntimeBlockInfo *block, const void *rxCode, u32 slowMemOps)
 {
 	FILE *f = mapFile();
 	if (f == nullptr)
@@ -181,11 +181,11 @@ void onBlock(const RuntimeBlockInfo *block, const void *rxCode)
 		names = "-";
 
 	const uintptr_t start = (uintptr_t)rxCode;
-	fprintf(f, "B %016llx %016llx %08x %4u %4u %3u %3u %3u %3u %3u %3u %3u %08x %u %s %08x %08x\n",
+	fprintf(f, "B %016llx %016llx %08x %4u %4u %3u %3u %3u %3u %3u %3u %3u %08x %u %s %08x %08x %u\n",
 			(unsigned long long)start, (unsigned long long)(start + block->host_code_size),
 			block->vaddr, block->guest_opcodes, (u32)block->oplist.size(),
 			readmConst, readmReg, writemConst, writemReg, fpu, helper, ifb,
-			(u32)block->BlockType, block->temp_block ? 1 : 0, names.c_str(), block->BranchBlock, block->NextBlock);
+			(u32)block->BlockType, block->temp_block ? 1 : 0, names.c_str(), block->BranchBlock, block->NextBlock, slowMemOps);
 	fflush(f);
 
 	FILE *d = dumpFile();

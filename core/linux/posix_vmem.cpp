@@ -15,6 +15,7 @@
 #include "hw/mem/addrspace.h"
 #include "hw/sh4/sh4_if.h"
 #include "oslib/virtmem.h"
+#include "ui/perf_counters.h"
 
 #ifndef MAP_NOSYNC
 #define MAP_NOSYNC 0
@@ -56,6 +57,7 @@ namespace virtmem
 
 bool region_lock(void *start, size_t len)
 {
+	perf::onRegionProtect();	// DavCast: TEMPORARY diagnostics
 	size_t inpage = (uintptr_t)start & PAGE_MASK;
 	if (mprotect((u8*)start - inpage, len + inpage, PROT_READ))
 		die("mprotect failed...");
@@ -64,6 +66,7 @@ bool region_lock(void *start, size_t len)
 
 bool region_unlock(void *start, size_t len)
 {
+	perf::onRegionProtect();	// DavCast: TEMPORARY diagnostics
 	size_t inpage = (uintptr_t)start & PAGE_MASK;
 	if (mprotect((u8*)start - inpage, len + inpage, PROT_READ | PROT_WRITE))
 		// Add some way to see why it failed? gdb> info proc mappings

@@ -27,8 +27,8 @@ namespace blockmap
 #ifndef LIBRETRO
 // Called after the main loop has been (re)generated: everything compiled before is gone
 void onMainloop(const void *start, const void *end);
-// Called after a block has been compiled
-void onBlock(const RuntimeBlockInfo *block, const void *rxCode);
+// Called after a block has been compiled. slowMemOps: memory accesses compiled to the C++ path
+void onBlock(const RuntimeBlockInfo *block, const void *rxCode, u32 slowMemOps);
 // Called while the main loop is generated: start of a named group of stubs (it ends where the next one starts)
 void onStubRegion(const char *name, const void *start);
 // On-chip RAM access site: addr is the full sh4 address (kind "imm") or the 29-bit address of the first fault (kind "fault")
@@ -41,7 +41,7 @@ void onOcrNoMap(u32 addr29, const char *reason);
 void onCcrWrite(u32 value);
 #else
 inline void onMainloop(const void *, const void *) {}
-inline void onBlock(const RuntimeBlockInfo *, const void *) {}
+inline void onBlock(const RuntimeBlockInfo *, const void *, u32) {}
 inline void onStubRegion(const char *, const void *) {}
 inline void onOcrSite(const char *, u32, u32, bool) {}
 inline void onCacheReset(u32, u32, const char *) {}

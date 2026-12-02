@@ -67,7 +67,7 @@ MmuStats mmuStats;	// TEMPORARY diagnostics
 
 DynarecCodeEntryPtr DYNACALL bm_GetCodeByVAddr(u32 addr)
 {
-	CALLER_STAT(GetCodeByVAddr);	// DavCast: TEMPORARY diagnostics
+	CALLER_STAT(GetCodeByVAddr, addr);	// DavCast: TEMPORARY diagnostics
 	if (!mmu_enabled())
 		return bm_GetCode(addr);
 	MMU_STAT(bmv);

@@ -40,36 +40,36 @@ static const char * const funcNames[FuncCount] = {
 struct Entry
 {
 	uintptr_t caller;	// return address
-	uintptr_t stubLr;	// lr saved by a stub calling C code (Sh4RCB padding below the context), see StubLrOffset
 	u32 func;
 	u32 used;
+	u32 lastAddr;		// guest address of the last access
 	u64 count;
 	u64 prev;
 };
-static constexpr u32 TableSize = 8192;	// power of 2
+static constexpr u32 TableSize = 32768;	// power of 2
 static Entry table[TableSize];
 static u64 overflow;
 
-void recordSlow(Func func, void *returnAddress)
+void recordSlow(Func func, void *returnAddress, u32 address)
 {
 	const uintptr_t ra = (uintptr_t)returnAddress;
-	const uintptr_t stubLr = p_sh4rcb != nullptr ? *(const uintptr_t *)((const u8 *)&p_sh4rcb->cntx - 8) : 0;
-	u32 h = (u32)((ra >> 2) ^ (stubLr >> 2) * 0x9E3779B1u ^ (u32)func * 0x85EBCA6Bu) & (TableSize - 1);
-	for (u32 probe = 0; probe < 16; probe++, h = (h + 1) & (TableSize - 1))
+	u32 h = (u32)(((ra >> 2) * 0x9E3779B1u) ^ (u32)func * 0x85EBCA6Bu) & (TableSize - 1);
+	for (u32 probe = 0; probe < 32; probe++, h = (h + 1) & (TableSize - 1))
 	{
 		Entry& e = table[h];
 		if (e.used == 0)
 		{
 			e.caller = ra;
-			e.stubLr = stubLr;
 			e.func = func;
 			e.used = 1;
 			e.count = 1;
+			e.lastAddr = address;
 			return;
 		}
-		if (e.caller == ra && e.stubLr == stubLr && e.func == (u32)func)
+		if (e.caller == ra && e.func == (u32)func)
 		{
 			e.count++;
+			e.lastAddr = address;
 			return;
 		}
 	}
@@ -102,15 +102,15 @@ void periodicDump()
 	FILE *f = fopen("/opt/davcast/davcast_callers.log", "w");
 	if (f == nullptr)
 		return;
-	fprintf(f, "# calls per second over the last %.1f s, top 200. stub_lr: lr saved by a stub calling C code (meaningful\n"
-			"# when caller is inside a stub region of the block map)\n", sec);
-	fprintf(f, "%-22s %18s %18s %10s %12s\n", "function", "caller", "stub_lr", "calls/s", "total");
-	const size_t n = std::min<size_t>(lines.size(), 200);
+	fprintf(f, "# calls per second over the last %.1f s, top 400. last_addr: guest address of the last access from\n"
+			"# that caller (bm_GetCodeByVAddr: pc, interpreter_fallback: opcode)\n", sec);
+	fprintf(f, "%-22s %18s %9s %10s %12s\n", "function", "caller", "last_addr", "calls/s", "total");
+	const size_t n = std::min<size_t>(lines.size(), 400);
 	for (size_t i = 0; i < n; i++)
 	{
 		const Entry& e = *lines[i].e;
-		fprintf(f, "%-22s %018llx %018llx %10.0f %12llu\n", funcNames[e.func], (unsigned long long)e.caller,
-				(unsigned long long)e.stubLr, lines[i].delta / sec, (unsigned long long)e.count);
+		fprintf(f, "%-22s %018llx  %08x %10.0f %12llu\n", funcNames[e.func], (unsigned long long)e.caller,
+				e.lastAddr, lines[i].delta / sec, (unsigned long long)e.count);
 	}
 	fprintf(f, "# table overflow: %llu calls not counted\n", (unsigned long long)overflow);
 	fclose(f);

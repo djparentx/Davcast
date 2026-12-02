@@ -30,15 +30,16 @@ enum Func {
 };
 
 extern bool enabled;
-void recordSlow(Func func, void *returnAddress);
+// address: guest address of the access (0 when there is none)
+void recordSlow(Func func, void *returnAddress, u32 address);
 // Called by the diagnostics log writer about once per second
 void periodicDump();
 
-inline void record(Func func, void *returnAddress)
+inline void record(Func func, void *returnAddress, u32 address)
 {
 	if (__builtin_expect(enabled, 0))
-		recordSlow(func, returnAddress);
+		recordSlow(func, returnAddress, address);
 }
 }
 
-#define CALLER_STAT(func) callerstats::record(callerstats::func, __builtin_return_address(0))
+#define CALLER_STAT(func, address) callerstats::record(callerstats::func, __builtin_return_address(0), (address))

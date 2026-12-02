@@ -23,6 +23,7 @@
 #include "hw/mem/addrspace.h"
 #include "hw/mem/mem_watch.h"
 #include "emulator.h"
+#include "ui/perf_counters.h"
 
 #ifdef __SWITCH__
 #include <ucontext.h>
@@ -47,20 +48,30 @@ void fault_handler(int sn, siginfo_t * si, void *segfault_ctx)
 		return;
 	// code protection in RAM
 	if (bm_RamWriteAccess(si->si_addr))
+	{
+		perf::onFault(perf::FaultSmc);	// DavCast: TEMPORARY diagnostics
 		return;
+	}
 	// texture protection in VRAM
 	if (VramLockedWrite((u8*)si->si_addr))
+	{
+		perf::onFault(perf::FaultVram);	// DavCast: TEMPORARY diagnostics
 		return;
+	}
 #if FEAT_SHREC == DYNAREC_JIT
 	// FPCB jump table protection
 	if (addrspace::bm_lockedWrite((u8*)si->si_addr))
+	{
+		perf::onFault(perf::FaultFpcb);	// DavCast: TEMPORARY diagnostics
 		return;
+	}
 
 	// fast mem access rewriting
 	host_context_t ctx;
 	context_from_segfault(&ctx, segfault_ctx);
 	if (sh4Dynarec->rewrite(ctx, si->si_addr))
 	{
+		perf::onFault(perf::FaultRewrite);	// DavCast: TEMPORARY diagnostics
 		context_to_segfault(&ctx, segfault_ctx);
 		return;
 	}

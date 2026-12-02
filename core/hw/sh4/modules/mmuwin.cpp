@@ -7,6 +7,7 @@
 #include "hw/sh4/sh4_mem.h"
 #include "hw/sh4/dyna/blockmanager.h"
 #include "log/Log.h"
+#include "ui/perf_counters.h"
 #include <sys/mman.h>
 #include <cstdlib>
 #include <cstring>
@@ -78,6 +79,7 @@ static void clearRw(Window& w, u32 wpage) {
 
 static bool mapRam(u8 *dst, u32 paddr, u32 size, int prot)
 {
+	perf::onMmuWinSyscall();	// DavCast: TEMPORARY diagnostics
 	void *p = mmap(dst, size, prot, MAP_SHARED | MAP_FIXED, vmem_fd, (off_t)(paddr & RAM_MASK));
 	return p == dst;
 }
@@ -140,6 +142,7 @@ static bool makeWritable(Window& w, u32 wpage, u32 paddr)
 	paddr &= RAM_MASK & ~(PageSize - 1);
 	if (bm_PageHasProtectedBlocks(paddr))
 		bm_RamWriteAccess(paddr);
+	perf::onMmuWinSyscall();	// DavCast: TEMPORARY diagnostics
 	if (mprotect(w.mem + ((u64)wpage << 12), PageSize, PROT_READ | PROT_WRITE) != 0)
 		return false;
 	w.rw[wpage >> 6] |= 1ull << (wpage & 63);
@@ -149,6 +152,7 @@ static bool makeWritable(Window& w, u32 wpage, u32 paddr)
 
 static void unmapRange(u8 *dst, u64 size)
 {
+	perf::onMmuWinSyscall();	// DavCast: TEMPORARY diagnostics
 	mmap(dst, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
 }
 
@@ -190,6 +194,7 @@ static Window *getWindow(u32 asid)
 	Window *w = freeWin != nullptr ? freeWin : lru;
 	if (w->mem == nullptr)
 	{
+		perf::onMmuWinSyscall();	// DavCast: TEMPORARY diagnostics
 		void *p = mmap(nullptr, WindowSize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 		if (p == MAP_FAILED)
 		{
@@ -214,6 +219,7 @@ static u8 *getEmptyWindow()
 {
 	if (emptyWin == nullptr)
 	{
+		perf::onMmuWinSyscall();	// DavCast: TEMPORARY diagnostics
 		void *p = mmap(nullptr, WindowSize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 		if (p != MAP_FAILED)
 			emptyWin = (u8 *)p;
@@ -494,6 +500,7 @@ void onRamLock(u32 addr, u32 size)
 			const u32 wpage = e & 0xFFFFF;
 			if (w.asid < 0 || !isRw(w, wpage) || windowPagePaddr(w, wpage) != a)
 				continue;
+			perf::onMmuWinSyscall();	// DavCast: TEMPORARY diagnostics
 			mprotect(w.mem + ((u64)wpage << 12), PageSize, PROT_READ);
 			clearRw(w, wpage);
 		}

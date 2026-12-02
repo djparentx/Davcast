@@ -122,7 +122,7 @@ static void DYNACALL mmuDirectWrite(u32 vaddr, T data, u32 pc)
 {
 	// DavCast: TEMPORARY diagnostics
 	callerstats::record(sizeof(T) == 1 ? callerstats::MmuDirectWrite8 : sizeof(T) == 2 ? callerstats::MmuDirectWrite16
-			: sizeof(T) == 4 ? callerstats::MmuDirectWrite32 : callerstats::MmuDirectWrite64, __builtin_return_address(0));
+			: sizeof(T) == 4 ? callerstats::MmuDirectWrite32 : callerstats::MmuDirectWrite64, __builtin_return_address(0), vaddr);
 	if (sizeof(T) >= 4 && (vaddr >> 26) == 0x38)
 	{
 		memcpy((u8 *)&p_sh4rcb->cntx + (vaddr & 0x3f), &data, sizeof(T));
@@ -154,6 +154,27 @@ static bool fastFtrv()
 	return value;
 }
 
+// DAVCAST_SMCFAST=0: self-modifying code (temp) blocks access memory through C++ (genMmuLookup + read/write calls)
+// instead of the MMU window
+static bool smcFast()
+{
+	static const bool value = [] {
+		const char *env = getenv("DAVCAST_SMCFAST");
+		return env == nullptr || env[0] != '0';
+	}();
+	return value;
+}
+
+// DAVCAST_FPSCRFAST=0: every FPSCR write calls Sh4Context::UpdateFPSCR
+static bool fpscrFast()
+{
+	static const bool value = [] {
+		const char *env = getenv("DAVCAST_FPSCRFAST");
+		return env == nullptr || env[0] != '0';
+	}();
+	return value;
+}
+
 static void jitWriteProtect(Sh4CodeBuffer &codeBuffer, bool enable)
 {
 #ifdef TARGET_IPHONE
@@ -168,7 +189,7 @@ static void jitWriteProtect(Sh4CodeBuffer &codeBuffer, bool enable)
 
 static void interpreter_fallback(Sh4Context *ctx, u16 op, OpCallFP *oph, u32 pc)
 {
-	CALLER_STAT(InterpreterFallback);	// DavCast: TEMPORARY diagnostics
+	CALLER_STAT(InterpreterFallback, op);	// DavCast: TEMPORARY diagnostics
 	try {
 		oph(ctx, op);
 	} catch (SH4ThrownException& ex) {
@@ -185,7 +206,7 @@ static void interpreter_fallback(Sh4Context *ctx, u16 op, OpCallFP *oph, u32 pc)
 
 static void do_sqw_mmu_no_ex(u32 addr, Sh4Context *ctx, u32 pc)
 {
-	CALLER_STAT(SqwMmuNoEx);	// DavCast: TEMPORARY diagnostics
+	CALLER_STAT(SqwMmuNoEx, addr);	// DavCast: TEMPORARY diagnostics
 	try {
 		ctx->doSqWrite(addr, ctx);
 	} catch (SH4ThrownException& ex) {
@@ -207,6 +228,10 @@ class Arm64Assembler : public MacroAssembler
 	typedef void (MacroAssembler::*Arm64Fop_RRR)(const VRegister&, const VRegister&, const VRegister&);
 
 public:
+	// DavCast: memory accesses of the block being compiled go through the MMU window (GenRead/WriteMemoryMmuDirect)
+	bool memMmuDirect = false;
+	// DavCast: TEMPORARY diagnostics: memory accesses of the block compiled to the C++ path (genMmuLookup + call)
+	u32 slowMemOps = 0;
 	// DavCast: lazy write-back: dirty register to store to the context before a call that can raise the guest exception
 	struct Spill
 	{
@@ -354,6 +379,10 @@ public:
 		regalloc.DoAlloc(block);
 		// DavCast: lazy write-back needs every memory access to go through a direct access with a slow path
 		regalloc.mmuLazyWriteback = optimise && mmuDirect();
+		// DavCast: self-modifying code (temp) blocks aren't optimised, but their memory accesses still go through the
+		// MMU window (no lazy write-back: the register allocator writes back before each access)
+		memMmuDirect = (optimise || (block->temp_block && smcFast())) && mmuDirect();
+		slowMemOps = 0;
 
 		// scheduler
 		if (ccInReg)
@@ -537,8 +566,29 @@ public:
 				GenCallRuntime(UpdateSR);
 				break;
 			case shop_sync_fpscr:
-				Mov(x0, x28);
-				GenCallRuntime(Sh4Context::UpdateFPSCR);
+				if (fpscrFast())
+				{
+					// DavCast: UpdateFPSCR only swaps banks (FR) and sets the host rounding mode (RM, DN). Without a change
+					// of those bits it only copies fpscr to old_fpscr.
+					Label update, done;
+					Ldr(w9, sh4_context_mem_operand(&sh4ctx.fpscr));
+					Ldr(w10, sh4_context_mem_operand(&sh4ctx.old_fpscr));
+					Eor(w10, w9, w10);
+					Mov(w11, 0x00240003);	// FR (bit 21), DN (bit 18), RM (bits 0-1)
+					Tst(w10, w11);
+					B(&update, ne);
+					Str(w9, sh4_context_mem_operand(&sh4ctx.old_fpscr));
+					B(&done);
+					Bind(&update);
+					Mov(x0, x28);
+					GenCallRuntime(Sh4Context::UpdateFPSCR);
+					Bind(&done);
+				}
+				else
+				{
+					Mov(x0, x28);
+					GenCallRuntime(Sh4Context::UpdateFPSCR);
+				}
 				break;
 
 			case shop_swaplb:
@@ -2392,13 +2442,14 @@ private:
 			GenReadMemoryDirect(op);
 			return;
 		}
-		if (optimise && mmuDirect())
+		if (memMmuDirect)
 		{
 			GenReadMemoryMmuDirect(op);
 			return;
 		}
 		GenMemAddr(op, &w0);
 		genMmuLookup(op, 0);
+		slowMemOps++;	// DavCast: TEMPORARY diagnostics
 
 		if (!optimise || !GenReadMemoryFast(op, opid))
 			GenReadMemorySlow(op.size);
@@ -2929,13 +2980,14 @@ private:
 			GenWriteMemoryDirect(op);
 			return;
 		}
-		if (optimise && mmuDirect())
+		if (memMmuDirect)
 		{
 			GenWriteMemoryMmuDirect(op);
 			return;
 		}
 		GenMemAddr(op, &w0);
 		genMmuLookup(op, 1);
+		slowMemOps++;	// DavCast: TEMPORARY diagnostics
 
 		if (op.size != 8)
 			shil_param_to_host_reg(op.rs2, w1);
@@ -3329,10 +3381,11 @@ public:
 		compiler = new Arm64Assembler(*sh4ctx, *codeBuffer);
 
 		compiler->compileBlock(block, smc_checks, optimise);
+		const u32 slowMemOps = compiler->slowMemOps;	// DavCast: TEMPORARY diagnostics
 
 		delete compiler;
 		compiler = nullptr;
-		blockmap::onBlock(block, CC_RW2RX((void *)block->code));
+		blockmap::onBlock(block, CC_RW2RX((void *)block->code), slowMemOps);
 	}
 
 	void canonStart(const shil_opcode *op) override
@@ -3388,6 +3441,10 @@ public:
 		if (!mmu_enabled() || !mmuwin::enabled())
 			return false;
 		RuntimeBlockInfoPtr block = bm_GetBlock((void *)context.pc);
+		// DavCast: the running block can have been discarded by a store to its own code page (self-modifying code)
+		// earlier in this run: its code stays valid until the deleted blocks are cleaned up
+		if (block == nullptr)
+			block = bm_GetStaleBlock((void *)context.pc);
 		if (block == nullptr || block->mmuDirect.empty())
 			return false;
 		u8 *code = (u8 *)block->code;
@@ -3419,7 +3476,10 @@ public:
 	bool rewrite(host_context_t &context, void *faultAddress) override
 	{
 		if (mmuDirectFault(context, faultAddress))
+		{
+			perf::onFault(perf::FaultWin);	// DavCast: TEMPORARY diagnostics
 			return true;
+		}
 		constexpr u32 STR_LDR_MASK = 0xFFE0EC00;
 
 		static const u32 armv8_mem_ops[] = {

@@ -178,7 +178,7 @@ static inline void mmuAddressLUTFlush(bool full)
 #if FEAT_SHREC == DYNAREC_JIT
 static inline u32 DYNACALL mmuDynarecLookup(u32 vaddr, u32 write, u32 pc)
 {
-	CALLER_STAT(MmuDynarecLookup);	// DavCast: TEMPORARY diagnostics
+	CALLER_STAT(MmuDynarecLookup, vaddr);	// DavCast: TEMPORARY diagnostics
 	u32 paddr;
 	MmuError rv;
 	// TODO pass access size so that alignment errors are raised

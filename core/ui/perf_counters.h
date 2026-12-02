@@ -82,6 +82,14 @@ void onBlockCheckFail();
 void onOcrRewrite();
 // emulation thread: CCN_CCR written by the guest
 void onCcrWrite();
+// host SIGSEGV handled by the fault handler. FaultRewrite: any fault handled by the dynarec (rewrite()), FaultWin: the
+// part of it handled by the MMU window (mmuDirectFault)
+enum FaultKind { FaultSmc, FaultVram, FaultFpcb, FaultRewrite, FaultWin, FaultKindCount };
+void onFault(FaultKind kind);
+// mmap / mprotect called by the MMU window (mmuwin.cpp)
+void onMmuWinSyscall();
+// mprotect called by virtmem::region_lock / region_unlock (code and texture protection)
+void onRegionProtect();
 // emulation thread: sh4 cycles skipped by the wait loop skip
 void addIdleSkip(u32 cycles);
 void addAicaWait(double ms);
@@ -108,6 +116,10 @@ inline void onCacheFlush() {}
 inline void onBlockCheckFail() {}
 inline void onOcrRewrite() {}
 inline void onCcrWrite() {}
+enum FaultKind { FaultSmc, FaultVram, FaultFpcb, FaultRewrite, FaultWin, FaultKindCount };
+inline void onFault(FaultKind) {}
+inline void onMmuWinSyscall() {}
+inline void onRegionProtect() {}
 inline void addIdleSkip(u32) {}
 inline void glStat(GlStat) {}
 #endif
