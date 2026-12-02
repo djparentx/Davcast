@@ -235,6 +235,7 @@ void bm_AddBlock(RuntimeBlockInfo* blk)
 
 	verify((void*)bm_GetCode(block->addr) == (void*)ngen_FailedToFindBlock);
 	FPCA(block->addr) = (DynarecCodeEntryPtr)CC_RW2RX(block->code);
+	dispatchGenBump();
 
 #ifdef DYNA_OPROF
 	if (oprofHandle)
@@ -268,6 +269,7 @@ void bm_DiscardBlock(RuntimeBlockInfo* block)
 	// Remove from jump table
 	verify((void*)bm_GetCode(block_ptr->addr) == CC_RW2RX((void*)block_ptr->code));
 	FPCA(block_ptr->addr) = ngen_FailedToFindBlock;
+	dispatchGenBump();
 
 	if (block_ptr->temp_block)
 		all_temp_blocks.erase(block_ptr);
@@ -344,6 +346,31 @@ void bm_MmuUnlinkAll()
 	}
 }
 
+// DavCast: dispatch slots
+alignas(64) DynSlot dynSlots[DYN_SLOT_COUNT];
+u32 dispatchGen = 1;
+u32 dynCounters[DcCount];
+
+static void dynSlotsClear()
+{
+	for (DynSlot& slot : dynSlots)
+	{
+		slot.pc = 1;	// odd: never matches, a fill needs an even pc
+		slot.gen = 0;
+		slot.code = nullptr;
+	}
+}
+
+void dispatchGenBump()
+{
+	if (++dispatchGen == 0)
+	{
+		// wrapped: old generations could match again
+		dynSlotsClear();
+		dispatchGen = 1;
+	}
+}
+
 // DavCast: MMU link tag. The epoch uses 24 bits: when it wraps every link is dropped so old tags can't match again
 u32 mmuLinkTag;
 static u32 mmuLinkEpoch;
@@ -355,6 +382,7 @@ void mmuLinkTagUpdate()
 
 void mmuLinkTlbChanged()
 {
+	dynCounters[DcEpoch]++;	// DavCast: TEMPORARY diagnostics
 	mmuLinkEpoch = (mmuLinkEpoch + 1) & 0xffffff;
 	if (mmuLinkEpoch == 0)
 		bm_MmuUnlinkAll();
@@ -438,6 +466,7 @@ DynarecCodeEntryPtr bm_SmcCacheInstall(u32 paddr, u32 vaddr, fpscr_t fpscr)
 		blkmap[(void *)block->code] = block;
 		all_temp_blocks.insert(block);
 		FPCA(paddr) = (DynarecCodeEntryPtr)CC_RW2RX(block->code);
+		dispatchGenBump();
 		if (i != 0)
 			std::rotate(list.begin(), list.begin() + i, list.begin() + i + 1);	// most recently used first
 		return (DynarecCodeEntryPtr)CC_RW2RX(list[0].block->code);
@@ -463,6 +492,7 @@ void bm_vmem_pagefill(void** ptr, u32 size_bytes)
 
 void bm_Reset()
 {
+	dispatchGenBump();
 	bm_CleanupDeletedBlocks();
 	protected_blocks = 0;
 	unprotected_blocks = 0;
@@ -520,6 +550,7 @@ void bm_UnlockPage(u32 addr, u32 size)
 
 void bm_ResetCache()
 {
+	dispatchGenBump();
 	smccache::clear();
 	// DavCast: with the CPU stopped (savestate load) reset() rebuilds the main loop at the start of the code
 	// buffer right away, over the old blocks. Relinking them after that wrote their exits into the new main
@@ -573,6 +604,7 @@ void bm_ResetCache()
 
 void bm_ResetTempCache(bool full)
 {
+	dispatchGenBump();
 	smccache::clear();
 	if (!full)
 	{
@@ -588,6 +620,7 @@ void bm_ResetTempCache(bool full)
 
 void bm_Init()
 {
+	dynSlotsClear();
 	pageCount = RAM_SIZE_MAX / PAGE_SIZE;
 	unprotected_pages = new bool[pageCount];
 	blocks_per_page = new std::set<RuntimeBlockInfo*>[pageCount];

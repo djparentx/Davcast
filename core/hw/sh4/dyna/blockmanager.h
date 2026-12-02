@@ -117,6 +117,31 @@ extern u32 mmuLinkTag;
 constexpr u32 MMU_TAG_BL_OFFSET = 32;	// bytes from a linked exit's first tag movz to its bl mmuRevalidateStub
 void mmuLinkTagUpdate();
 void mmuLinkTlbChanged();
+// DavCast: dispatch slots (MMU). A dynamic or interrupt exit, or an unlinkable static exit, looks up its own slot
+// before going through no_update: { pc, dispatchGen, host code }. A slot is valid while dispatchGen is unchanged:
+// it is bumped by every instruction translation memo flush (TLB write, ASID change, TLB flush) and every FPCB write.
+// Layout read by the ARM64 exit code: 16 bytes, pc at 0, generation at 4, code at 8. Empty slots hold an odd pc.
+struct DynSlot { u32 pc; u32 gen; void *code; };
+constexpr u32 DYN_SLOT_COUNT = 4096;
+static_assert(offsetof(DynSlot, gen) == 4 && offsetof(DynSlot, code) == 8 && sizeof(DynSlot) == 16, "DynSlot layout");
+extern DynSlot dynSlots[DYN_SLOT_COUNT];
+extern u32 dispatchGen;
+void dispatchGenBump();
+// DavCast: TEMPORARY diagnostics, emulation thread counters, read and cleared once per second by perf_counters.cpp
+enum DynCounter {
+	DcDispatch,		// no_update entries
+	DcSlotMiss,		// dispatch slot misses (fill stub entries)
+	DcReval,		// rdv_MmuRevalidate calls
+	DcRevalFail,	// rdv_MmuRevalidate calls that unlinked the exit
+	DcLink,			// rdv_LinkBlock calls
+	DcUtlb,			// UTLB_Sync calls with the MMU on
+	DcDedup,		// UTLB_Sync calls that repeated a cached entry (no epoch bump, no memo flush)
+	DcEpoch,		// link epoch bumps
+	DcAsid,			// ASID changes
+	DcIfb,			// interpreter fallbacks
+	DcCount
+};
+extern u32 dynCounters[DcCount];
 // DavCast: self-modifying code cache of compiled temp block variants (MMU only)
 void bm_SmcCacheAdd(RuntimeBlockInfo *blk);
 DynarecCodeEntryPtr bm_SmcCacheInstall(u32 paddr, u32 vaddr, fpscr_t fpscr);

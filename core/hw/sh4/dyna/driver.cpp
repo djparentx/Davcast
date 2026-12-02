@@ -299,6 +299,7 @@ void* DYNACALL rdv_LinkBlock(u8* code,u32 dpc)
 {
 	// code is the RX addr to return after, however bm_GetBlock returns RW
 	//DEBUG_LOG(DYNAREC, "rdv_LinkBlock %p pc %08x", code, dpc);
+	dynCounters[DcLink]++;	// DavCast: TEMPORARY diagnostics
 	RuntimeBlockInfoPtr rbi = bm_GetBlock(code);
 	bool stale_block = false;
 	if (!rbi)
@@ -437,6 +438,7 @@ void* DYNACALL rdv_LinkBlock(u8* code,u32 dpc)
 void* DYNACALL rdv_MmuRevalidate(u8* code)
 {
 	// exit memo: the block of a recent exit's bl, valid until the block is discarded (no block map lookup)
+	dynCounters[DcReval]++;	// DavCast: TEMPORARY diagnostics
 	struct MemoEntry { u8 *code; RuntimeBlockInfoPtr rbi; };
 	static MemoEntry *memo = new MemoEntry[1024];	// never freed: no destructor order issue at exit
 	MemoEntry& m = memo[((uintptr_t)code >> 2) & 1023];
@@ -470,7 +472,10 @@ void* DYNACALL rdv_MmuRevalidate(u8* code)
 	const u32 cmpOffset = branch ? rbi->mmuBranchCmp : rbi->mmuNextCmp;
 	Sh4cntx.pc = vaddr;
 	if (stale || target == nullptr)
+	{
+		dynCounters[DcRevalFail]++;	// DavCast: TEMPORARY diagnostics
 		return nullptr;
+	}
 	// stale epoch or another ASID: valid if the target still translates to the same block
 	mmuLinkTagUpdate();
 	const u32 tag = mmuLinkTag;
@@ -488,6 +493,7 @@ void* DYNACALL rdv_MmuRevalidate(u8* code)
 			return (void *)CC_RW2RX((void *)((u8 *)target->code + target->mmuLinkOffset));
 		}
 	}
+	dynCounters[DcRevalFail]++;	// DavCast: TEMPORARY diagnostics
 	bm_MmuUnlinkBlock(rbi);
 	return nullptr;
 }

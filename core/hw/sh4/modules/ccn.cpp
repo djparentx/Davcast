@@ -35,6 +35,7 @@ static void CCN_PTEH_write(u32 addr, u32 value)
 #ifdef FAST_MMU
 	if (temp.ASID != CCN_PTEH.ASID)
 	{
+		dynCounters[DcAsid]++;	// DavCast: TEMPORARY diagnostics
 		mmuAddressLUTFlush(false);
 		CCN_PTEH = temp;
 		mmuLinkTagUpdate();

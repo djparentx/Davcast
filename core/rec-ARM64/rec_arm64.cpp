@@ -80,6 +80,7 @@ static DynaCode *checkBlockFpuFail;
 static DynaCode *checkBlockFpu;
 static DynaCode *linkBlockGenericStub;
 static DynaCode *mmuRevalidateStub;	// DavCast: lr = linked MMU exit's bl + 4
+static DynaCode *dynSlotFillStub;	// DavCast: dispatch slot miss: x4 = slot, w29 = pc (stored in the context)
 static DynaCode *linkBlockBranchStub;
 static DynaCode *linkBlockNextStub;
 static DynaCode *writeStoreQueue32;
@@ -186,6 +187,27 @@ static bool smcFast()
 	return value;
 }
 
+// DAVCAST_DYNSLOT=0: MMU dynamic and interrupt exits, and unlinkable static exits, go through no_update
+static bool dynSlot()
+{
+	static const bool value = [] {
+		const char *env = getenv("DAVCAST_DYNSLOT");
+		return env == nullptr || env[0] != '0';
+	}();
+	return value;
+}
+
+// DAVCAST_DBLFAST=0: double precision (PR=1) fadd, fsub, fmul, fdiv, fsqrt, fabs, fcmp/eq, fcmp/gt, float, ftrc,
+// fcnvds and fcnvsd call the interpreter
+static bool dblFast()
+{
+	static const bool value = [] {
+		const char *env = getenv("DAVCAST_DBLFAST");
+		return env == nullptr || env[0] != '0';
+	}();
+	return value;
+}
+
 // DAVCAST_FPSCRFAST=0: every FPSCR write calls Sh4Context::UpdateFPSCR
 static bool fpscrFast()
 {
@@ -211,6 +233,7 @@ static void jitWriteProtect(Sh4CodeBuffer &codeBuffer, bool enable)
 static void interpreter_fallback(Sh4Context *ctx, u16 op, OpCallFP *oph, u32 pc)
 {
 	CALLER_STAT(InterpreterFallback, op);	// DavCast: TEMPORARY diagnostics
+	dynCounters[DcIfb]++;	// DavCast: TEMPORARY diagnostics
 	try {
 		oph(ctx, op);
 	} catch (SH4ThrownException& ex) {
@@ -480,6 +503,19 @@ public:
 			switch (op.op)
 			{
 			case shop_ifb:	// Interpreter fallback
+			{
+				// DavCast: double precision fpu ops inline when FPSCR.PR is set (checked at run time)
+				Label ifbCall;
+				Label ifbDone;
+				const bool nativeDouble = dblFast() && block->fpu_cfg.PR && isNativeDoubleOp(op.rs3._imm);
+				if (nativeDouble)
+				{
+					Ldr(w0, sh4_context_mem_operand(&sh4ctx.fpscr));
+					Tbz(w0, 19, &ifbCall);	// PR
+					GenDoubleOp(op.rs3._imm);
+					B(&ifbDone);
+					Bind(&ifbCall);
+				}
 				if (op.rs1._imm)	// if NeedPC()
 				{
 					Mov(w10, op.rs2._imm);
@@ -499,7 +535,9 @@ public:
 
 					GenCallRuntime(interpreter_fallback);
 				}
-
+				if (nativeDouble)
+					Bind(&ifbDone);
+			}
 				break;
 
 			case shop_jcond:
@@ -1524,6 +1562,8 @@ public:
 		}
 		else if (mmu_enabled() && sh4ctx.CpuRunning && !noLink)
 			GenCall(linkStub);
+		else if (useDynSlot() && sh4ctx.CpuRunning)
+			GenDynSlotExit();	// DavCast: exit that can't be linked (self-modifying code)
 		else
 			GenBranch(arm64_no_update);
 		while (GetBuffer()->GetCursorOffset() - start < MMU_EXIT_SLOT * 4)
@@ -1682,6 +1722,10 @@ public:
 				// sadly no any easy way to check this at compile time
 				verify(GetBuffer()->GetCursorOffset() - start == 6 * 4);
 			}
+			else if (useDynSlot())
+			{
+				GenDynSlotExit();	// DavCast
+			}
 			else
 			{
 				GenBranch(arm64_no_update);
@@ -1703,7 +1747,10 @@ public:
 			GenCallRuntime(UpdateINTC);
 
 			Ldr(w29, sh4_context_mem_operand(&sh4ctx.pc));
-			GenBranch(arm64_no_update);
+			if (useDynSlot())
+				GenDynSlotExit();	// DavCast
+			else
+				GenBranch(arm64_no_update);
 
 			break;
 
@@ -1761,6 +1808,7 @@ public:
 		Label intc_sched;
 		Label end_mainloop;
 		ccInReg = true;
+		dynSlotFillStub = nullptr;
 
 		// int arm64_intc_sched(u32 pc, int cycle_counter)
 		blockmap::onStubRegion("start", CC_RW2RX(GetCursorAddress<void *>()));	// DavCast: TEMPORARY diagnostics
@@ -1862,6 +1910,8 @@ public:
 		//
 		blockmap::onStubRegion("no_update", CC_RW2RX(GetCursorAddress<void *>()));	// DavCast: TEMPORARY diagnostics
 		Bind(&no_update);				// next_pc _MUST_ be on w29
+		if (mmu_enabled())
+			GenDynCounter(DcDispatch);	// DavCast: TEMPORARY diagnostics
 
 		Ldr(w0, MemOperand(x28, offsetof(Sh4Context, CpuRunning)));
 		Cbz(w0, &end_mainloop);
@@ -2051,6 +2101,48 @@ public:
 		Bind(&revalNoUpdate);
 		Ldr(w29, sh4_context_mem_operand(&sh4ctx.pc));
 		B(&no_update);
+
+#ifdef FAST_MMU
+		if (mmu_enabled())
+		{
+			// DavCast: dispatch slot miss. x4: the exit's slot, w29: next pc (stored in the context).
+			// The no_update fast path (instruction memo or identity region), then the slot is filled with the code and
+			// the current generation. Anything else goes through no_update.
+			blockmap::onStubRegion("dynslotfill", CC_RW2RX(GetCursorAddress<void *>()));	// DavCast: TEMPORARY diagnostics
+			dynSlotFillStub = GetCursorAddress<DynaCode *>();
+			GenDynCounter(DcSlotMiss);	// DavCast: TEMPORARY diagnostics
+			Ldr(w0, MemOperand(x28, offsetof(Sh4Context, CpuRunning)));
+			Cbz(w0, &end_mainloop);
+			Label fillNotMemo;
+			Label fillHavePaddr;
+			Tbnz(w29, 0, &no_update);			// odd pc: WinCE syscall hooks / address error
+			Lsr(w1, w29, 12);					// vpn
+			And(w2, w1, MMU_INSTR_MEMO_SIZE - 1);
+			Mov(x5, reinterpret_cast<uintptr_t>(mmuInstrMemo));
+			Add(x5, x5, Operand(x2, LSL, 3));	// sizeof(MmuInstrMemoEntry) == 8
+			Ldp(w2, w3, MemOperand(x5));		// w2 = vpn tag, w3 = ppn base
+			Cmp(w2, w1);
+			B(&fillNotMemo, ne);
+			And(w2, w29, 0xfff);
+			Orr(w0, w3, w2);
+			B(&fillHavePaddr);
+			Bind(&fillNotMemo);
+			Lsr(w1, w29, 29);					// region: P1=4, P2=5, P4=7 are identity-mapped
+			Mov(w2, 0xB0);
+			Lsr(w2, w2, w1);
+			Tbz(w2, 0, &no_update);
+			Mov(w0, w29);
+			Bind(&fillHavePaddr);
+			Sub(x2, x28, offsetof(Sh4RCB, cntx));
+			Ubfx(w1, w0, 1, __builtin_ctz(FPCB_SIZE));
+			Ldr(x0, MemOperand(x2, x1, LSL, 3));
+			Mov(x5, reinterpret_cast<uintptr_t>(&dispatchGen));
+			Ldr(w3, MemOperand(x5));
+			Stp(w29, w3, MemOperand(x4));
+			Str(x0, MemOperand(x4, offsetof(DynSlot, code)));
+			Br(x0);
+		}
+#endif
 
 		// Store Queue write handlers
 		Label writeStoreQueue32Label;
@@ -2336,6 +2428,164 @@ private:
 		ccSave();
 		GenCallRuntimeNoSync(function);
 		ccLoad();
+	}
+
+	// DavCast: double precision ops done inline (GenDoubleOp)
+	static bool isNativeDoubleOp(u32 op)
+	{
+		if ((op & 0xF000) != 0xF000)
+			return false;
+		if ((op & 0xF) <= 5)
+			return true;	// fadd fsub fmul fdiv fcmp/eq fcmp/gt
+		switch (op & 0xFF)
+		{
+		case 0x5D:	// fabs
+		case 0x6D:	// fsqrt
+		case 0x2D:	// float
+		case 0x3D:	// ftrc
+		case 0xBD:	// fcnvds
+		case 0xAD:	// fcnvsd
+			return true;
+		default:
+			return false;
+		}
+	}
+
+	// DRn is fr[2n] (high word) : fr[2n+1] (low word)
+	void LoadDR(const VRegister& d, u32 n)
+	{
+		Ldr(x0, sh4_context_mem_operand(&sh4ctx.fr[n * 2]));
+		Ror(x0, x0, 32);
+		Fmov(d, x0);
+	}
+	void StoreDR(u32 n, const VRegister& d)
+	{
+		Fmov(x0, d);
+		Ror(x0, x0, 32);
+		Str(x0, sh4_context_mem_operand(&sh4ctx.fr[n * 2]));
+	}
+
+	// DavCast: the PR=1 part of the sh4_fpu.cpp handlers, same host instructions (the FPCR rounding mode and flush to
+	// zero are set from FPSCR by UpdateFPSCR). Registers are all flushed before an ifb op: x0-x2, d0, d1 are free.
+	void GenDoubleOp(u32 op)
+	{
+		const u32 n = (op >> 9) & 7;
+		const u32 m = (op >> 5) & 7;
+		if ((op & 0xF) <= 5)
+		{
+			LoadDR(d0, n);
+			LoadDR(d1, m);
+			switch (op & 0xF)
+			{
+			case 0: Fadd(d0, d0, d1); break;
+			case 1: Fsub(d0, d0, d1); break;
+			case 2: Fmul(d0, d0, d1); break;
+			case 3: Fdiv(d0, d0, d1); break;
+			case 4:
+			case 5:
+				Fcmp(d0, d1);
+				Cset(w1, (op & 0xF) == 4 ? eq : gt);
+				Str(w1, sh4_context_mem_operand(&sh4ctx.sr.T));
+				return;
+			}
+			StoreDR(n, d0);
+			return;
+		}
+		switch (op & 0xFF)
+		{
+		case 0x5D:	// fabs: fr_hex(n & 0xE) &= 0x7FFFFFFF
+			Ldr(w1, sh4_context_mem_operand(&sh4ctx.fr[n * 2]));
+			And(w1, w1, 0x7FFFFFFF);
+			Str(w1, sh4_context_mem_operand(&sh4ctx.fr[n * 2]));
+			break;
+		case 0x6D:	// fsqrt
+			LoadDR(d0, n);
+			Fsqrt(d0, d0);
+			StoreDR(n, d0);
+			break;
+		case 0x2D:	// float: (double)(int)fpul
+			Ldr(w1, sh4_context_mem_operand(&sh4ctx.fpul));
+			Scvtf(d0, w1);
+			StoreDR(n, d0);
+			break;
+		case 0x3D:	// ftrc: NaN gives 0x80000000, else (u32)(s32)f
+			LoadDR(d0, n);
+			Fcvtzs(w1, d0);
+			Fcmp(d0, d0);
+			Mov(w2, 0x80000000);
+			Csel(w1, w1, w2, vc);
+			Str(w1, sh4_context_mem_operand(&sh4ctx.fpul));
+			break;
+		case 0xBD:	// fcnvds: fpul = (float)DRn
+			LoadDR(d0, n);
+			Fcvt(s0, d0);
+			Str(s0, sh4_context_mem_operand(&sh4ctx.fpul));
+			break;
+		case 0xAD:	// fcnvsd: DRn = (double)(float)fpul
+			Ldr(s0, sh4_context_mem_operand(&sh4ctx.fpul));
+			Fcvt(d0, s0);
+			StoreDR(n, d0);
+			break;
+		default:
+			die("GenDoubleOp: unsupported op");
+		}
+	}
+
+	// DavCast: xd = 4K page of p (adrp), returns p's offset in the page. Generated in place: the RX address of the
+	// cursor is known. The data is in the binary, within +-4 GB of the code buffer.
+	u32 AdrpPage(const Register& xd, const void *p)
+	{
+		const uintptr_t addr = reinterpret_cast<uintptr_t>(p);
+		const uintptr_t pcRx = reinterpret_cast<uintptr_t>(CC_RW2RX(GetCursorAddress<void *>()));
+		const int64_t pageDelta = (int64_t)(addr >> 12) - (int64_t)(pcRx >> 12);
+		verify(pageDelta >= -(1 << 20) && pageDelta < (1 << 20));
+		vixl::ExactAssemblyScope scope(this, kInstructionSize);
+		adrp(xd, pageDelta);
+		return (u32)(addr & 0xfff);
+	}
+
+	// DavCast: TEMPORARY diagnostics, dynCounters[counter]++ (x1, x2)
+	void GenDynCounter(DynCounter counter)
+	{
+		const u32 lo = AdrpPage(x1, &dynCounters[counter]);
+		Ldr(w2, MemOperand(x1, lo));
+		Add(w2, w2, 1);
+		Str(w2, MemOperand(x1, lo));
+	}
+
+	static bool useDynSlot() {
+		return mmu_enabled() && dynSlot() && dynSlotFillStub != nullptr;
+	}
+
+	// DavCast: exit through the exit's dispatch slot (see DynSlot). w29 is the next pc, already stored in the
+	// context. Fixed size: DYN_SLOT_EXIT_SIZE instructions. Uses x0-x4.
+	static constexpr int DYN_SLOT_EXIT_SIZE = 11;
+	void GenDynSlotExit()
+	{
+		const ptrdiff_t start = GetBuffer()->GetCursorOffset();
+		const uintptr_t pcRx = reinterpret_cast<uintptr_t>(CC_RW2RX(GetCursorAddress<void *>()));
+		const DynSlot *slot = &dynSlots[((pcRx >> 2) ^ (pcRx >> 14)) & (DYN_SLOT_COUNT - 1)];
+		const uintptr_t slotAddr = reinterpret_cast<uintptr_t>(slot);
+		const uintptr_t genAddr = reinterpret_cast<uintptr_t>(&dispatchGen);
+		const int64_t slotPage = (int64_t)(slotAddr >> 12) - (int64_t)(pcRx >> 12);
+		const int64_t genPage = (int64_t)(genAddr >> 12) - (int64_t)((pcRx + 3 * kInstructionSize) >> 12);
+		verify(slotPage >= -(1 << 20) && slotPage < (1 << 20));
+		verify(genPage >= -(1 << 20) && genPage < (1 << 20));
+		{
+			vixl::ExactAssemblyScope scope(this, 10 * kInstructionSize);
+			adrp(x4, slotPage);
+			add(x4, x4, slotAddr & 0xfff);
+			ldp(w1, w2, MemOperand(x4));					// pc, generation
+			adrp(x3, genPage);
+			ldr(w3, MemOperand(x3, genAddr & 0xfff));		// dispatchGen
+			cmp(w1, w29);
+			ccmp(w2, w3, NoFlag, eq);
+			b(3, ne);										// miss: b fill
+			ldr(x0, MemOperand(x4, offsetof(DynSlot, code)));
+			br(x0);
+		}
+		GenBranch(dynSlotFillStub);
+		verify(GetBuffer()->GetCursorOffset() - start == DYN_SLOT_EXIT_SIZE * 4);
 	}
 
 	// DavCast: generated code loads guest memory through the direct MMU window (x27)
