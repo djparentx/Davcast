@@ -84,15 +84,18 @@ constexpr u32 MMU_INSTR_MEMO_SIZE = 4096;
 struct MmuInstrMemoEntry { u32 vpn; u32 ppn; };
 extern MmuInstrMemoEntry mmuInstrMemo[MMU_INSTR_MEMO_SIZE];
 
-// DavCast: store queue translation memo (sqWriteMmuFast): last 4K page translated for a pref, under this ASID.
-// Flushed with the instruction memo, which is flushed on every UTLB write and TLB flush.
+// DavCast: store queue translation memo (sqWriteMmuFast): 4K pages translated for a pref, under this ASID,
+// direct-mapped by vpn & (MMU_SQ_MEMO_SIZE - 1). Flushed with the instruction memo, which is flushed on every UTLB
+// write and TLB flush.
+constexpr u32 MMU_SQ_MEMO_SIZE = 8;
 struct MmuSqMemo { u32 vpn; u32 asid; u32 base; };
-extern MmuSqMemo mmuSqMemo;
+extern MmuSqMemo mmuSqMemo[MMU_SQ_MEMO_SIZE];
 
 static inline void mmuInstrMemoFlush()
 {
 	memset(mmuInstrMemo, 0xFF, sizeof(mmuInstrMemo));
-	mmuSqMemo.vpn = 0xFFFFFFFF;
+	for (MmuSqMemo& m : mmuSqMemo)
+		m.vpn = 0xFFFFFFFF;
 }
 
 static inline MmuError mmu_instruction_translation(u32 va, u32& rv)
