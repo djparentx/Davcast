@@ -17,6 +17,7 @@
 #include "sh4_if.h"
 #include "sh4_mem.h"
 #include "modules/mmu.h"
+#include "hw/mem/caller_stats.h"
 #include "hw/pvr/pvr_mem.h"
 #include "hw/pvr/ta.h"
 
@@ -57,6 +58,7 @@ static void DYNACALL sqWrite(u32 dest, Sh4Context *ctx)
 // back its registers and calls do_sqw_mmu_no_ex, which translates again and raises the guest exception.
 bool DYNACALL sqWriteMmuFast(u32 dest, Sh4Context *ctx)
 {
+	CALLER_STAT(SqWriteMmuFast);	// DavCast: TEMPORARY diagnostics
 #ifdef FAST_MMU
 	if (!mmu_enabled())
 	{

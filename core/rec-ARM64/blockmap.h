@@ -35,11 +35,17 @@ void onStubRegion(const char *name, const void *start);
 void onOcrSite(const char *kind, u32 addr, u32 size, bool write);
 // Code cache reset by compilePC(): pc being compiled, free space left, reason ("space" or "pc")
 void onCacheReset(u32 pc, u32 freeKb, const char *reason);
+// On-chip RAM page not mapped into the fast memory area (29-bit address of the fault, reason)
+void onOcrNoMap(u32 addr29, const char *reason);
+// CCN_CCR written (value as written by the guest)
+void onCcrWrite(u32 value);
 #else
 inline void onMainloop(const void *, const void *) {}
 inline void onBlock(const RuntimeBlockInfo *, const void *) {}
 inline void onStubRegion(const char *, const void *) {}
 inline void onOcrSite(const char *, u32, u32, bool) {}
 inline void onCacheReset(u32, u32, const char *) {}
+inline void onOcrNoMap(u32, const char *) {}
+inline void onCcrWrite(u32) {}
 #endif
 }

@@ -12,6 +12,7 @@
 #include "blockmanager.h"
 #include "hw/sh4/modules/mmuwin.h"
 #include "ngen.h"
+#include "hw/mem/caller_stats.h"
 
 #include "hw/sh4/sh4_core.h"
 #include "hw/sh4/sh4_mmr.h"
@@ -66,6 +67,7 @@ MmuStats mmuStats;	// TEMPORARY diagnostics
 
 DynarecCodeEntryPtr DYNACALL bm_GetCodeByVAddr(u32 addr)
 {
+	CALLER_STAT(GetCodeByVAddr);	// DavCast: TEMPORARY diagnostics
 	if (!mmu_enabled())
 		return bm_GetCode(addr);
 	MMU_STAT(bmv);

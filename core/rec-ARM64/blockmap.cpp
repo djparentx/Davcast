@@ -43,6 +43,8 @@ static FILE *mapFile()
 					"# S <stub_region_start> <name>\n"
 					"# O <imm|fault> <sh4_addr> <size> <r|w>\n"
 					"# R <pc> <free_kb> <space|pc>\n"
+					"# O nomap <addr29> <reason>\n"
+					"# C <ccr_value>\n"
 					"# B <rx_start> <rx_end> <guest_pc> <guest_ops> <shil_ops> <readm_const> <readm_reg> <writem_const> <writem_reg>"
 					" <fpu> <helper> <ifb> <block_type> <temp> <helper_names> <branch_pc> <next_pc>\n");
 		return f;
@@ -128,6 +130,24 @@ void onCacheReset(u32 pc, u32 freeKb, const char *reason)
 	if (f == nullptr)
 		return;
 	fprintf(f, "R %08x %u %s\n", pc, freeKb, reason);
+	fflush(f);
+}
+
+void onOcrNoMap(u32 addr29, const char *reason)
+{
+	FILE *f = mapFile();
+	if (f == nullptr)
+		return;
+	fprintf(f, "O nomap %08x %s\n", addr29, reason);
+	fflush(f);
+}
+
+void onCcrWrite(u32 value)
+{
+	FILE *f = mapFile();
+	if (f == nullptr)
+		return;
+	fprintf(f, "C %08x\n", value);
 	fflush(f);
 }
 

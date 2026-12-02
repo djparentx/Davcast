@@ -16,6 +16,8 @@
 #include <array>
 #include <map>
 #include <atomic>
+#include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <vector>
 #ifdef __linux__
@@ -610,26 +612,46 @@ static bool ocrMapEnabled()
 	return value;
 }
 
-bool ocrMapPage(u8 *hostPage, u32 addr29)
+bool ocrMapPage(u8 *hostPage, u32 addr29, const char **reason)
 {
 #ifdef __linux__
-	if (!ocrMapEnabled() || ocrFd < 0 || CCN_CCR.ORA != 1 || CCN_CCR.OIX != 0)
+	static char errBuf[24];
+	if (!ocrMapEnabled()) {
+		*reason = "env";
 		return false;
+	}
+	if (ocrFd < 0) {
+		*reason = "fd";
+		return false;
+	}
+	if (CCN_CCR.ORA != 1) {
+		*reason = "ora";
+		return false;
+	}
 	// 1F000000 and up is also P4 through the 29-bit mask: those keep faulting
-	if (addr29 < 0x1C000000 || addr29 >= 0x1F000000)
+	if (addr29 < 0x1C000000 || addr29 >= 0x1F000000) {
+		*reason = "range";
 		return false;
+	}
 	const u32 count = ocrPageCount.load(std::memory_order_relaxed);
-	if (count >= OcrMaxPages)
+	if (count >= OcrMaxPages) {
+		*reason = "full";
 		return false;
-	// OIX = 0: address bit 13 selects the 4 KB half (see onChipRamOffset)
-	const off_t offset = ((addr29 >> 13) & 1) * 0x1000;
-	void *p = mmap(hostPage, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, ocrFd, offset);
-	if (p == MAP_FAILED)
+	}
+	// The 4 KB half is selected by address bit 13 (OIX = 0) or bit 25 (OIX = 1), see onChipRamOffset.
+	// Address bit 12 is ignored, so every 4 KB page maps entirely onto one half.
+	const u32 half = CCN_CCR.OIX ? (addr29 >> 25) & 1 : (addr29 >> 13) & 1;
+	void *p = mmap(hostPage, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, ocrFd, (off_t)half * 0x1000);
+	if (p == MAP_FAILED) {
+		snprintf(errBuf, sizeof(errBuf), "mmap:%d", errno);
+		*reason = errBuf;
 		return false;
+	}
 	ocrPages[count] = hostPage;
 	ocrPageCount.store(count + 1, std::memory_order_relaxed);
 	return true;
 #else
+	*reason = "os";
 	return false;
 #endif
 }

@@ -11,6 +11,9 @@
 #include "cfg/option.h"
 #include "emulator.h"
 #include "ui/perf_counters.h"
+#if HOST_CPU == CPU_ARM64
+#include "rec-ARM64/blockmap.h"
+#endif
 
 CCNRegisters ccn;
 
@@ -71,6 +74,9 @@ static void CCN_MMUCR_write(u32 addr, u32 value)
 static void CCN_CCR_write(u32 addr, u32 value)
 {
 	perf::onCcrWrite();
+#if HOST_CPU == CPU_ARM64
+	blockmap::onCcrWrite(value);	// DavCast: TEMPORARY diagnostics
+#endif
 	CCN_CCR_type temp;
 	temp.reg_data = value & 0x89AF;
 

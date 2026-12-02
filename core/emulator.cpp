@@ -1002,7 +1002,7 @@ void Emulator::start()
 		const std::lock_guard<std::mutex> lock(mutex);
 		getSh4Executor()->Start();
 		threadResult = std::async(std::launch::async, [this] {
-				ThreadName _("Flycast-emu");
+				ThreadName _("Davcast-emu");
 				InitAudio();
 
 				try {

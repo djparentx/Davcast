@@ -4,6 +4,7 @@
 #include "hw/sh4/dyna/ngen.h"
 #include "hw/sh4/modules/mmu_stats.h"
 #include "hw/sh4/modules/mmuwin.h"
+#include "hw/mem/caller_stats.h"	// DavCast: TEMPORARY diagnostics
 
 //Translation Types
 //Opcode read
@@ -177,6 +178,7 @@ static inline void mmuAddressLUTFlush(bool full)
 #if FEAT_SHREC == DYNAREC_JIT
 static inline u32 DYNACALL mmuDynarecLookup(u32 vaddr, u32 write, u32 pc)
 {
+	CALLER_STAT(MmuDynarecLookup);	// DavCast: TEMPORARY diagnostics
 	u32 paddr;
 	MmuError rv;
 	// TODO pass access size so that alignment errors are raised

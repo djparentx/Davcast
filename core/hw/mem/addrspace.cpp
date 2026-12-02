@@ -195,14 +195,15 @@ template void DYNACALL writet<u64>(u32 addr, u64 data);
 
 u8 DYNACALL read8(u32 Address) { return readt<u8>(Address); }
 u16 DYNACALL read16(u32 Address) { return readt<u16>(Address); }
-u32 DYNACALL read32(u32 Address) { return readt<u32>(Address); }
-u64 DYNACALL read64(u32 Address) { return readt<u64>(Address); }
+// DavCast: CALLER_STAT = TEMPORARY diagnostics
+u32 DYNACALL read32(u32 Address) { CALLER_STAT(Read32); return readt<u32>(Address); }
+u64 DYNACALL read64(u32 Address) { CALLER_STAT(Read64); return readt<u64>(Address); }
 
 //WriteMem
-void DYNACALL write8(u32 Address,u8 data) { writet<u8>(Address,data); }
-void DYNACALL write16(u32 Address,u16 data) { writet<u16>(Address,data); }
-void DYNACALL write32(u32 Address,u32 data) { writet<u32>(Address,data); }
-void DYNACALL write64(u32 Address,u64 data) { writet<u64>(Address,data); }
+void DYNACALL write8(u32 Address,u8 data) { CALLER_STAT(Write8); writet<u8>(Address,data); }
+void DYNACALL write16(u32 Address,u16 data) { CALLER_STAT(Write16); writet<u16>(Address,data); }
+void DYNACALL write32(u32 Address,u32 data) { CALLER_STAT(Write32); writet<u32>(Address,data); }
+void DYNACALL write64(u32 Address,u64 data) { CALLER_STAT(Write64); writet<u64>(Address,data); }
 
 #define MEM_ERROR_RETURN_VALUE 0
 

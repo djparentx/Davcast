@@ -19,6 +19,7 @@
 #include "hw/sh4/sh4_sched.h"
 #include "hw/sh4/modules/mmu_stats.h"
 #include "hw/sh4/sh4_mmr.h"
+#include "hw/mem/caller_stats.h"
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -317,6 +318,7 @@ void onFrame()
 		lastMmuStats = cur;
 	}
 	writeDiagLog();
+	callerstats::periodicDump();	// DavCast: TEMPORARY diagnostics
 
 	resetBaseline(now);
 }

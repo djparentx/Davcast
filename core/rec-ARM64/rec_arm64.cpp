@@ -120,6 +120,9 @@ constexpr int StubLrOffset = -8;
 template<typename T>
 static void DYNACALL mmuDirectWrite(u32 vaddr, T data, u32 pc)
 {
+	// DavCast: TEMPORARY diagnostics
+	callerstats::record(sizeof(T) == 1 ? callerstats::MmuDirectWrite8 : sizeof(T) == 2 ? callerstats::MmuDirectWrite16
+			: sizeof(T) == 4 ? callerstats::MmuDirectWrite32 : callerstats::MmuDirectWrite64, __builtin_return_address(0));
 	if (sizeof(T) >= 4 && (vaddr >> 26) == 0x38)
 	{
 		memcpy((u8 *)&p_sh4rcb->cntx + (vaddr & 0x3f), &data, sizeof(T));
@@ -165,6 +168,7 @@ static void jitWriteProtect(Sh4CodeBuffer &codeBuffer, bool enable)
 
 static void interpreter_fallback(Sh4Context *ctx, u16 op, OpCallFP *oph, u32 pc)
 {
+	CALLER_STAT(InterpreterFallback);	// DavCast: TEMPORARY diagnostics
 	try {
 		oph(ctx, op);
 	} catch (SH4ThrownException& ex) {
@@ -181,6 +185,7 @@ static void interpreter_fallback(Sh4Context *ctx, u16 op, OpCallFP *oph, u32 pc)
 
 static void do_sqw_mmu_no_ex(u32 addr, Sh4Context *ctx, u32 pc)
 {
+	CALLER_STAT(SqwMmuNoEx);	// DavCast: TEMPORARY diagnostics
 	try {
 		ctx->doSqWrite(addr, ctx);
 	} catch (SH4ThrownException& ex) {
@@ -3497,10 +3502,15 @@ public:
 			const uintptr_t hostAddr = reinterpret_cast<uintptr_t>(faultAddress);
 			const bool area7 = !mmu_enabled() && hostAddr >= ramBase + 0x1C000000 && hostAddr < ramBase + 0x20000000;
 			// DavCast: on-chip RAM page mapped into the fast memory area: retry the access, no stub
-			if (area7 && ocrMapPage((u8 *)(hostAddr & ~(uintptr_t)0xfff), (u32)(hostAddr - ramBase)))
+			if (area7)
 			{
-				jitWriteProtect(*codeBuffer, true);
-				return true;
+				const char *reason = "";
+				if (ocrMapPage((u8 *)(hostAddr & ~(uintptr_t)0xfff), (u32)(hostAddr - ramBase), &reason))
+				{
+					jitWriteProtect(*codeBuffer, true);
+					return true;
+				}
+				blockmap::onOcrNoMap((u32)(hostAddr - ramBase), reason);	// DavCast: TEMPORARY diagnostics
 			}
 			DynaCode *stub;
 			if (is_read)

@@ -1,5 +1,6 @@
 #pragma once
 #include "types.h"
+#include "caller_stats.h"	// DavCast: TEMPORARY diagnostics
 
 namespace addrspace
 {
@@ -49,9 +50,11 @@ u64 DYNACALL read64(u32 address);
 template<typename T> T DYNACALL readt(u32 addr);
 
 static inline int32_t DYNACALL read8SX32(u32 address) {
+	CALLER_STAT(Read8SX32);	// DavCast: TEMPORARY diagnostics
 	return (int32_t)(int8_t)readt<u8>(address);
 }
 static inline int32_t DYNACALL read16SX32(u32 address) {
+	CALLER_STAT(Read16SX32);	// DavCast: TEMPORARY diagnostics
 	return (int32_t)(int16_t)readt<u16>(address);
 }
 
