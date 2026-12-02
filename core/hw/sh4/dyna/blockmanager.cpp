@@ -180,6 +180,7 @@ RuntimeBlockInfoPtr DYNACALL bm_GetBlock(u32 addr)
 // This takes a RX address and returns the info block ptr (RW space)
 RuntimeBlockInfoPtr bm_GetBlock(void* dynarec_code)
 {
+	CALLER_STAT(GetBlockByCode, 0);	// DavCast: TEMPORARY diagnostics
 	if (blkmap.empty())
 		return NULL;
 

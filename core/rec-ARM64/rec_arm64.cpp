@@ -48,6 +48,7 @@ using namespace vixl::aarch64;
 #include "idleskip.h"
 #include "hw/sh4/modules/mmuwin.h"
 #include "ui/perf_counters.h"
+#include "hw/sh4/sh4_cache.h"
 #include <memory>
 #include "cfg/option.h"
 
@@ -117,6 +118,16 @@ constexpr int StubLrOffset = -8;
 
 // DavCast: slow path of a direct MMU store (GenWriteMemoryMmuDirect): translate (can raise the guest exception, then
 // doesn't return) and write. Store queue writes go straight to the SQ buffer (start of Sh4Context), like writeStoreQueue.
+// DAVCAST_P4FAST=0: operand cache address array stores (F4xxxxxx) take the full path (lookup, write32, WriteMem_P4)
+static bool p4Fast()
+{
+	static const bool value = [] {
+		const char *env = getenv("DAVCAST_P4FAST");
+		return env == nullptr || env[0] != '0';
+	}();
+	return value;
+}
+
 template<typename T>
 static void DYNACALL mmuDirectWrite(u32 vaddr, T data, u32 pc)
 {
@@ -127,6 +138,16 @@ static void DYNACALL mmuDirectWrite(u32 vaddr, T data, u32 pc)
 	{
 		memcpy((u8 *)&p_sh4rcb->cntx + (vaddr & 0x3f), &data, sizeof(T));
 		return;
+	}
+	// DavCast: P4 isn't translated (fast_reg_lut), and F4000000-F4FFFFFF goes to WriteMem_P4 -> OC address array.
+	// Cache flush loops (Spirit of Speed: 187K stores/s) take this path.
+	if constexpr (sizeof(T) == 4)
+	{
+		if ((vaddr >> 24) == 0xF4 && p4Fast())
+		{
+			ocache.WriteAddressArray(vaddr, data);
+			return;
+		}
 	}
 	const u32 paddr = mmuDynarecLookup(vaddr, 1, pc);
 	if constexpr (sizeof(T) == 1)

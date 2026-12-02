@@ -44,7 +44,7 @@ static FILE *mapFile()
 					"# O <imm|fault> <sh4_addr> <size> <r|w>\n"
 					"# R <pc> <free_kb> <space|pc>\n"
 					"# O nomap <addr29> <reason>\n"
-					"# C <ccr_value>\n"
+					"# C <ccr_value> (only when the value changes)\n"
 					"# B <rx_start> <rx_end> <guest_pc> <guest_ops> <shil_ops> <readm_const> <readm_reg> <writem_const> <writem_reg>"
 					" <fpu> <helper> <ifb> <block_type> <temp> <helper_names> <branch_pc> <next_pc> <slow_mem>\n");
 		return f;
@@ -97,13 +97,19 @@ static bool isNative(shilop op)
 	}
 }
 
+void periodicFlush()
+{
+	FILE *f = mapFile();
+	if (f != nullptr)
+		fflush(f);
+}
+
 void onMainloop(const void *start, const void *end)
 {
 	FILE *f = mapFile();
 	if (f == nullptr)
 		return;
 	fprintf(f, "M %016llx %016llx\n", (unsigned long long)(uintptr_t)start, (unsigned long long)(uintptr_t)end);
-	fflush(f);
 }
 
 void onStubRegion(const char *name, const void *start)
@@ -112,7 +118,6 @@ void onStubRegion(const char *name, const void *start)
 	if (f == nullptr)
 		return;
 	fprintf(f, "S %016llx %s\n", (unsigned long long)(uintptr_t)start, name);
-	fflush(f);
 }
 
 void onOcrSite(const char *kind, u32 addr, u32 size, bool write)
@@ -121,7 +126,6 @@ void onOcrSite(const char *kind, u32 addr, u32 size, bool write)
 	if (f == nullptr)
 		return;
 	fprintf(f, "O %s %08x %u %c\n", kind, addr, size, write ? 'w' : 'r');
-	fflush(f);
 }
 
 void onCacheReset(u32 pc, u32 freeKb, const char *reason)
@@ -130,7 +134,6 @@ void onCacheReset(u32 pc, u32 freeKb, const char *reason)
 	if (f == nullptr)
 		return;
 	fprintf(f, "R %08x %u %s\n", pc, freeKb, reason);
-	fflush(f);
 }
 
 void onOcrNoMap(u32 addr29, const char *reason)
@@ -139,7 +142,6 @@ void onOcrNoMap(u32 addr29, const char *reason)
 	if (f == nullptr)
 		return;
 	fprintf(f, "O nomap %08x %s\n", addr29, reason);
-	fflush(f);
 }
 
 void onCcrWrite(u32 value)
@@ -147,8 +149,12 @@ void onCcrWrite(u32 value)
 	FILE *f = mapFile();
 	if (f == nullptr)
 		return;
+	// only changes of value: games rewrite the same value hundreds of times per second
+	static u32 lastValue = 0xFFFFFFFF;
+	if (value == lastValue)
+		return;
+	lastValue = value;
 	fprintf(f, "C %08x\n", value);
-	fflush(f);
 }
 
 void onBlock(const RuntimeBlockInfo *block, const void *rxCode, u32 slowMemOps)
@@ -186,7 +192,6 @@ void onBlock(const RuntimeBlockInfo *block, const void *rxCode, u32 slowMemOps)
 			block->vaddr, block->guest_opcodes, (u32)block->oplist.size(),
 			readmConst, readmReg, writemConst, writemReg, fpu, helper, ifb,
 			(u32)block->BlockType, block->temp_block ? 1 : 0, names.c_str(), block->BranchBlock, block->NextBlock, slowMemOps);
-	fflush(f);
 
 	FILE *d = dumpFile();
 	if (d == nullptr)

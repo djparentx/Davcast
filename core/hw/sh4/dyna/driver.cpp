@@ -12,6 +12,7 @@
 #include "ngen.h"
 #include "decoder.h"
 #include "ui/perf_counters.h"
+#include "hw/mem/caller_stats.h"
 #include "oslib/virtmem.h"
 #if HOST_CPU == CPU_ARM64
 #include "rec-ARM64/blockmap.h"
@@ -245,6 +246,7 @@ DynarecCodeEntryPtr DYNACALL rdv_BlockCheckFail(u32 addr)
 {
 	DEBUG_LOG(DYNAREC, "rdv_BlockCheckFail @ %08x", addr);
 	perf::onBlockCheckFail();
+	callerstats::record(callerstats::CheckFail, (void *)(uintptr_t)addr, addr);	// DavCast: TEMPORARY diagnostics
 	u32 blockcheck_failures = 0;
 	if (mmu_enabled())
 	{

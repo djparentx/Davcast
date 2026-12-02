@@ -18,6 +18,8 @@
 #include "sh4_mem.h"
 #include "modules/mmu.h"
 #include "hw/mem/caller_stats.h"
+#include "ui/perf_counters.h"
+#include <cstdlib>
 #include "hw/pvr/pvr_mem.h"
 #include "hw/pvr/ta.h"
 
@@ -56,6 +58,16 @@ static void DYNACALL sqWrite(u32 dest, Sh4Context *ctx)
 // DavCast: sqWrite<true> without the C++ translation chain: the 4K page of the last translation is memoized
 // (pages of 4K or more only). A translation error writes nothing and returns false: the generated code then writes
 // back its registers and calls do_sqw_mmu_no_ex, which translates again and raises the guest exception.
+// DAVCAST_SQMEMO=0: only the first memo entry is used (one page)
+static u32 sqMemoMask()
+{
+	static const u32 mask = [] {
+		const char *env = getenv("DAVCAST_SQMEMO");
+		return env != nullptr && env[0] == '0' ? 0u : MMU_SQ_MEMO_SIZE - 1;
+	}();
+	return mask;
+}
+
 bool DYNACALL sqWriteMmuFast(u32 dest, Sh4Context *ctx)
 {
 	CALLER_STAT(SqWriteMmuFast, dest);	// DavCast: TEMPORARY diagnostics
@@ -67,12 +79,14 @@ bool DYNACALL sqWriteMmuFast(u32 dest, Sh4Context *ctx)
 	}
 	u32 address;
 	const u32 vpn = dest >> 12;
-	if (vpn == mmuSqMemo.vpn && CCN_PTEH.ASID == mmuSqMemo.asid)
+	MmuSqMemo& memo = mmuSqMemo[vpn & sqMemoMask()];
+	if (vpn == memo.vpn && CCN_PTEH.ASID == memo.asid)
 	{
-		address = mmuSqMemo.base | (dest & 0xFE0);
+		address = memo.base | (dest & 0xFE0);
 	}
 	else
 	{
+		perf::onSqMemoMiss();	// DavCast: TEMPORARY diagnostics
 		const TLB_Entry *entry;
 		u32 paddr;
 		if (mmu_full_lookup(dest, &entry, paddr) != MmuError::NONE)
@@ -80,9 +94,9 @@ bool DYNACALL sqWriteMmuFast(u32 dest, Sh4Context *ctx)
 		address = paddr & ~31;
 		if ((entry->Data.SZ1 | entry->Data.SZ0) != 0)
 		{
-			mmuSqMemo.vpn = vpn;
-			mmuSqMemo.asid = CCN_PTEH.ASID;
-			mmuSqMemo.base = address & ~0xFFFu;
+			memo.vpn = vpn;
+			memo.asid = CCN_PTEH.ASID;
+			memo.base = address & ~0xFFFu;
 		}
 	}
 	if (((address >> 26) & 7) != 4)

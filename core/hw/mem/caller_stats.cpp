@@ -21,6 +21,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
+#include <string>
+#include <cstring>
+#include <dlfcn.h>
 
 namespace callerstats
 {
@@ -35,7 +38,23 @@ static const char * const funcNames[FuncCount] = {
 	"read8SX32", "read16SX32", "read32", "read64", "write8", "write16", "write32", "write64",
 	"mmuDirectWrite8", "mmuDirectWrite16", "mmuDirectWrite32", "mmuDirectWrite64",
 	"sqWriteMmuFast", "do_sqw_mmu_no_ex", "bm_GetCodeByVAddr", "mmuDynarecLookup", "interpreter_fallback",
+	"bm_GetBlock(code)", "block_check_fail",
 };
+
+// "file+0xoffset" for a caller inside a loaded binary (C++ code), "-" for generated code
+static std::string whereIs(uintptr_t addr, Func func)
+{
+	if (func == CheckFail)
+		return "guest_pc";
+	Dl_info info;
+	if (dladdr((void *)addr, &info) == 0 || info.dli_fname == nullptr)
+		return "-";
+	const char *name = strrchr(info.dli_fname, '/');
+	char buf[256];
+	snprintf(buf, sizeof(buf), "%s+0x%llx", name != nullptr ? name + 1 : info.dli_fname,
+			(unsigned long long)(addr - (uintptr_t)info.dli_fbase));
+	return buf;
+}
 
 struct Entry
 {
@@ -103,14 +122,15 @@ void periodicDump()
 	if (f == nullptr)
 		return;
 	fprintf(f, "# calls per second over the last %.1f s, top 400. last_addr: guest address of the last access from\n"
-			"# that caller (bm_GetCodeByVAddr: pc, interpreter_fallback: opcode)\n", sec);
-	fprintf(f, "%-22s %18s %9s %10s %12s\n", "function", "caller", "last_addr", "calls/s", "total");
+			"# that caller (bm_GetCodeByVAddr: pc, interpreter_fallback: opcode). where: binary+offset of a C++ caller,\n"
+			"# - for generated code. block_check_fail: caller is the guest pc of the block\n", sec);
+	fprintf(f, "%-22s %18s %9s %10s %12s  %s\n", "function", "caller", "last_addr", "calls/s", "total", "where");
 	const size_t n = std::min<size_t>(lines.size(), 400);
 	for (size_t i = 0; i < n; i++)
 	{
 		const Entry& e = *lines[i].e;
-		fprintf(f, "%-22s %018llx  %08x %10.0f %12llu\n", funcNames[e.func], (unsigned long long)e.caller,
-				e.lastAddr, lines[i].delta / sec, (unsigned long long)e.count);
+		fprintf(f, "%-22s %018llx  %08x %10.0f %12llu  %s\n", funcNames[e.func], (unsigned long long)e.caller,
+				e.lastAddr, lines[i].delta / sec, (unsigned long long)e.count, whereIs(e.caller, (Func)e.func).c_str());
 	}
 	fprintf(f, "# table overflow: %llu calls not counted\n", (unsigned long long)overflow);
 	fclose(f);

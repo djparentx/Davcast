@@ -39,6 +39,8 @@ void onCacheReset(u32 pc, u32 freeKb, const char *reason);
 void onOcrNoMap(u32 addr29, const char *reason);
 // CCN_CCR written (value as written by the guest)
 void onCcrWrite(u32 value);
+// Called about once per second: the map is written to disk then (not after every line)
+void periodicFlush();
 #else
 inline void onMainloop(const void *, const void *) {}
 inline void onBlock(const RuntimeBlockInfo *, const void *, u32) {}
@@ -47,5 +49,6 @@ inline void onOcrSite(const char *, u32, u32, bool) {}
 inline void onCacheReset(u32, u32, const char *) {}
 inline void onOcrNoMap(u32, const char *) {}
 inline void onCcrWrite(u32) {}
+inline void periodicFlush() {}
 #endif
 }

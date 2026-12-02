@@ -90,6 +90,8 @@ void onFault(FaultKind kind);
 void onMmuWinSyscall();
 // mprotect called by virtmem::region_lock / region_unlock (code and texture protection)
 void onRegionProtect();
+// store queue translation memo miss (sqWriteMmuFast)
+void onSqMemoMiss();
 // emulation thread: sh4 cycles skipped by the wait loop skip
 void addIdleSkip(u32 cycles);
 void addAicaWait(double ms);
@@ -120,6 +122,7 @@ enum FaultKind { FaultSmc, FaultVram, FaultFpcb, FaultRewrite, FaultWin, FaultKi
 inline void onFault(FaultKind) {}
 inline void onMmuWinSyscall() {}
 inline void onRegionProtect() {}
+inline void onSqMemoMiss() {}
 inline void addIdleSkip(u32) {}
 inline void glStat(GlStat) {}
 #endif

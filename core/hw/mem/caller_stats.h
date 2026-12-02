@@ -26,6 +26,8 @@ enum Func {
 	Read8SX32, Read16SX32, Read32, Read64, Write8, Write16, Write32, Write64,
 	MmuDirectWrite8, MmuDirectWrite16, MmuDirectWrite32, MmuDirectWrite64,
 	SqWriteMmuFast, SqwMmuNoEx, GetCodeByVAddr, MmuDynarecLookup, InterpreterFallback,
+	GetBlockByCode,	// bm_GetBlock(void *): last_addr is 0
+	CheckFail,		// rdv_BlockCheckFail: caller and last_addr are the guest pc of the block
 	FuncCount
 };
 
