@@ -9,6 +9,12 @@
 void map_area7();
 // DavCast: on-chip RAM (8 KB), see ReadMem_area7_OCR
 u8 *getOnChipRam();
+// DavCast: map one 4 KB page of the dynarec fast memory area (host address hostPage, 29-bit sh4 address addr29)
+// onto the on-chip RAM. Only with CCR.ORA set, CCR.OIX clear and DAVCAST_OCRMAP not 0. Returns false if not mapped.
+bool ocrMapPage(u8 *hostPage, u32 addr29);
+// DavCast: unmap all of them (CCR.ORA or CCR.OIX changed, reset, savestate load)
+void ocrUnmapPages();
+u32 ocrMappedPages();
 void map_p4();
 
 void sh4_mmr_init();

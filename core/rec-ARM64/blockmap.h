@@ -33,10 +33,13 @@ void onBlock(const RuntimeBlockInfo *block, const void *rxCode);
 void onStubRegion(const char *name, const void *start);
 // On-chip RAM access site: addr is the full sh4 address (kind "imm") or the 29-bit address of the first fault (kind "fault")
 void onOcrSite(const char *kind, u32 addr, u32 size, bool write);
+// Code cache reset by compilePC(): pc being compiled, free space left, reason ("space" or "pc")
+void onCacheReset(u32 pc, u32 freeKb, const char *reason);
 #else
 inline void onMainloop(const void *, const void *) {}
 inline void onBlock(const RuntimeBlockInfo *, const void *) {}
 inline void onStubRegion(const char *, const void *) {}
 inline void onOcrSite(const char *, u32, u32, bool) {}
+inline void onCacheReset(u32, u32, const char *) {}
 #endif
 }

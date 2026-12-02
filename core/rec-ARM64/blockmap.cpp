@@ -42,6 +42,7 @@ static FILE *mapFile()
 			fprintf(f, "# M <mainloop_start> <mainloop_end>\n"
 					"# S <stub_region_start> <name>\n"
 					"# O <imm|fault> <sh4_addr> <size> <r|w>\n"
+					"# R <pc> <free_kb> <space|pc>\n"
 					"# B <rx_start> <rx_end> <guest_pc> <guest_ops> <shil_ops> <readm_const> <readm_reg> <writem_const> <writem_reg>"
 					" <fpu> <helper> <ifb> <block_type> <temp> <helper_names> <branch_pc> <next_pc>\n");
 		return f;
@@ -118,6 +119,15 @@ void onOcrSite(const char *kind, u32 addr, u32 size, bool write)
 	if (f == nullptr)
 		return;
 	fprintf(f, "O %s %08x %u %c\n", kind, addr, size, write ? 'w' : 'r');
+	fflush(f);
+}
+
+void onCacheReset(u32 pc, u32 freeKb, const char *reason)
+{
+	FILE *f = mapFile();
+	if (f == nullptr)
+		return;
+	fprintf(f, "R %08x %u %s\n", pc, freeKb, reason);
 	fflush(f);
 }
 

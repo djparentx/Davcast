@@ -15,8 +15,37 @@
 
 #include <array>
 #include <map>
+#include <atomic>
+#include <cstdlib>
+#include <vector>
+#ifdef __linux__
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
-static std::array<u8, 0x2000> OnChipRAM;	// 8 KB
+// DavCast: the on-chip RAM is a shared memory file, so that the arm64 dynarec can also map its pages
+// into the fast memory area (see ocrMapPage)
+static int ocrFd = -1;
+static std::array<u8, 0x2000>& ocrStorage()
+{
+	static std::array<u8, 0x2000> fallback;
+#ifdef __linux__
+	ocrFd = memfd_create("davcast_ocr", MFD_CLOEXEC);
+	if (ocrFd >= 0)
+	{
+		if (ftruncate(ocrFd, 0x2000) == 0)
+		{
+			void *p = mmap(nullptr, 0x2000, PROT_READ | PROT_WRITE, MAP_SHARED, ocrFd, 0);
+			if (p != MAP_FAILED)
+				return *(std::array<u8, 0x2000> *)p;
+		}
+		close(ocrFd);
+		ocrFd = -1;
+	}
+#endif
+	return fallback;
+}
+static std::array<u8, 0x2000>& OnChipRAM = ocrStorage();	// 8 KB
 
 //All registers are 4 byte aligned
 
@@ -567,6 +596,60 @@ u8 *getOnChipRam()
 	return OnChipRAM.data();
 }
 
+// DavCast: on-chip RAM pages mapped into the arm64 dynarec fast memory area
+static constexpr size_t OcrMaxPages = 256;
+static u8 *ocrPages[OcrMaxPages];
+static std::atomic<u32> ocrPageCount { 0 };
+
+static bool ocrMapEnabled()
+{
+	static const bool value = [] {
+		const char *env = getenv("DAVCAST_OCRMAP");
+		return env == nullptr || env[0] != '0';
+	}();
+	return value;
+}
+
+bool ocrMapPage(u8 *hostPage, u32 addr29)
+{
+#ifdef __linux__
+	if (!ocrMapEnabled() || ocrFd < 0 || CCN_CCR.ORA != 1 || CCN_CCR.OIX != 0)
+		return false;
+	// 1F000000 and up is also P4 through the 29-bit mask: those keep faulting
+	if (addr29 < 0x1C000000 || addr29 >= 0x1F000000)
+		return false;
+	const u32 count = ocrPageCount.load(std::memory_order_relaxed);
+	if (count >= OcrMaxPages)
+		return false;
+	// OIX = 0: address bit 13 selects the 4 KB half (see onChipRamOffset)
+	const off_t offset = ((addr29 >> 13) & 1) * 0x1000;
+	void *p = mmap(hostPage, 0x1000, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, ocrFd, offset);
+	if (p == MAP_FAILED)
+		return false;
+	ocrPages[count] = hostPage;
+	ocrPageCount.store(count + 1, std::memory_order_relaxed);
+	return true;
+#else
+	return false;
+#endif
+}
+
+void ocrUnmapPages()
+{
+#ifdef __linux__
+	const u32 count = ocrPageCount.load(std::memory_order_relaxed);
+	for (u32 i = 0; i < count; i++)
+		// back to the reserved, inaccessible state of the unmapped parts of the fast memory area
+		mmap(ocrPages[i], 0x1000, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+	ocrPageCount.store(0, std::memory_order_relaxed);
+#endif
+}
+
+u32 ocrMappedPages()
+{
+	return ocrPageCount.load(std::memory_order_relaxed);
+}
+
 template <class T>
 T DYNACALL ReadMem_area7_OCR(u32 addr)
 {
@@ -606,6 +689,7 @@ void sh4_mmr_init()
 
 void sh4_mmr_reset(bool hard)
 {
+	ocrUnmapPages();
 	OnChipRAM = {};
 	//Reset register values
 	bsc.reset();
@@ -698,6 +782,7 @@ void serialize(Serializer& ser)
 void deserialize(Deserializer& deser)
 {
 	deser >> OnChipRAM;
+	ocrUnmapPages();	// DavCast: CCR may change below; the pages are mapped again on the next access
 
 	deser >> CCN;
 	deser >> UBC;

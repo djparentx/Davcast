@@ -52,6 +52,33 @@ struct IdleLoop
 	u32 pr;
 };
 
+// Polling loop: one block branching to itself, or two blocks branching to each other, that only read memory,
+// compute and branch (no memory writes). When the loop head sees exactly the same registers and memory values as
+// on its previous visit, nothing can change until an interrupt: the time up to the next scheduler event is skipped.
+// Disabled by the Dynarec.IdleSkip option or DAVCAST_POLLSKIP=0.
+struct PollRead
+{
+	bool imm;		// address is addr + off, else r[reg] + off
+	u8 reg;
+	u8 size;
+	u32 addr;
+	u32 off;
+};
+
+struct PollLoop
+{
+	u32 head;
+	u32 partner;		// == head for a one-block loop
+	bool enabled;
+	u32 readCount;
+	PollRead reads[16];
+	// head state on the previous visit
+	bool valid;
+	u32 regs[16];
+	u32 T;
+	u32 values[16];
+};
+
 #ifndef LIBRETRO
 // Called by the dynarec before compiling a block. Returns the descriptor to pass to check() if the block is a wait loop head.
 IdleLoop *match(const RuntimeBlockInfo *block);
@@ -66,11 +93,18 @@ void check(IdleLoop *loop, Sh4Context *ctx);
 bool matchWince(const RuntimeBlockInfo *block);
 // Called by the generated code at the start of the "jsr @r8 (OEMIdle)" block
 void checkWince(Sh4Context *ctx);
+// Called by the dynarec before compiling each block (no mmu). Returns the descriptor to pass to checkPoll() if
+// the block is the head of a polling loop.
+PollLoop *matchPoll(const RuntimeBlockInfo *block);
+// Called by the generated code at the start of the loop head, after the block cycles have been subtracted
+void checkPoll(PollLoop *loop, Sh4Context *ctx);
 #else
 inline IdleLoop *match(const RuntimeBlockInfo *) { return nullptr; }
 inline void check(IdleLoop *, Sh4Context *) {}
 inline bool matchWince(const RuntimeBlockInfo *) { return false; }
 inline void checkWince(Sh4Context *) {}
+inline PollLoop *matchPoll(const RuntimeBlockInfo *) { return nullptr; }
+inline void checkPoll(PollLoop *, Sh4Context *) {}
 #endif
 
 }

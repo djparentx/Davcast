@@ -304,5 +304,202 @@ void checkWince(Sh4Context *ctx)
 	ctx->sh4_sched_next -= slices * SH4_TIMESLICE;
 }
 
+static bool pollEnabled()
+{
+	static const bool value = [] {
+		const char *env = getenv("DAVCAST_POLLSKIP");
+		return env == nullptr || env[0] != '0';
+	}();
+	return value;
+}
+
+struct PollBlock
+{
+	u32 branch;
+	u32 writtenMask;	// GPRs written by the block
+	u32 readCount;
+	PollRead reads[8];
+};
+static std::unordered_map<u32, PollBlock> pollBlocks;
+static std::unordered_map<u32, PollLoop> pollLoops;
+
+// Registers the block may write: GPRs, T, and the dynamic pc of a conditional jump
+static bool pollDest(const shil_param& p, u32& writtenMask)
+{
+	if (p.is_null())
+		return true;
+	if (!p.is_r32i())
+		return false;
+	if (p._reg >= reg_r0 && p._reg <= reg_r15)
+	{
+		writtenMask |= 1 << (p._reg - reg_r0);
+		return true;
+	}
+	return p._reg == reg_sr_T || p._reg == reg_pc_dyn;
+}
+
+static bool pollSource(const shil_param& p)
+{
+	return p.is_null() || p.is_imm() || (p.is_r32i() && ((p._reg >= reg_r0 && p._reg <= reg_r15) || p._reg == reg_sr_T));
+}
+
+static bool analyzePoll(const RuntimeBlockInfo *block, PollBlock& pb)
+{
+	if ((block->BlockType >> 3) != BET_CLS_COND || block->BranchBlock == 0xFFFFFFFF || !isRam(block->vaddr)
+			|| block->oplist.empty() || block->oplist.size() > 12)
+		return false;
+	pb.branch = block->BranchBlock;
+	pb.writtenMask = 0;
+	pb.readCount = 0;
+	for (const shil_opcode& op : block->oplist)
+	{
+		switch (op.op)
+		{
+		case shop_mov32: case shop_add: case shop_sub: case shop_and: case shop_or: case shop_xor:
+		case shop_not: case shop_neg: case shop_ext_s8: case shop_ext_s16: case shop_shl: case shop_shr: case shop_sar:
+		case shop_test: case shop_seteq: case shop_setge: case shop_setgt: case shop_setae: case shop_setab:
+		case shop_jcond:
+			if (!pollSource(op.rs1) || !pollSource(op.rs2) || !pollSource(op.rs3)
+					|| !pollDest(op.rd, pb.writtenMask) || !pollDest(op.rd2, pb.writtenMask))
+				return false;
+			break;
+		case shop_readm:
+		{
+			if ((op.size != 1 && op.size != 2 && op.size != 4) || pb.readCount == std::size(pb.reads))
+				return false;
+			PollRead& r = pb.reads[pb.readCount++];
+			r.size = op.size;
+			if (op.rs1.is_imm())
+			{
+				r.imm = true;
+				r.addr = op.rs1._imm;
+			}
+			else if (op.rs1.is_r32i() && op.rs1._reg >= reg_r0 && op.rs1._reg <= reg_r15)
+			{
+				r.imm = false;
+				r.reg = op.rs1._reg - reg_r0;
+				r.addr = 0;
+			}
+			else
+				return false;
+			if (op.rs3.is_null())
+				r.off = 0;
+			else if (op.rs3.is_imm())
+				r.off = op.rs3._imm;
+			else
+				return false;
+			if (!pollDest(op.rd, pb.writtenMask))
+				return false;
+			break;
+		}
+		default:
+			return false;
+		}
+	}
+	return pb.readCount > 0;
+}
+
+PollLoop *matchPoll(const RuntimeBlockInfo *block)
+{
+	const u32 vaddr = block->vaddr;
+	// loops using a previous version of this block
+	for (auto& [head, loop] : pollLoops)
+		if (loop.partner == vaddr && head != vaddr)
+			loop.enabled = false;
+	PollBlock pb;
+	if (!config::DynarecIdleSkip || !pollEnabled() || !analyzePoll(block, pb))
+	{
+		pollBlocks.erase(vaddr);
+		auto it = pollLoops.find(vaddr);
+		if (it != pollLoops.end())
+			it->second.enabled = false;
+		return nullptr;
+	}
+	pollBlocks[vaddr] = pb;
+	const PollBlock *partner = nullptr;
+	if (pb.branch == vaddr)
+		partner = &pollBlocks[vaddr];
+	else
+	{
+		auto it = pollBlocks.find(pb.branch);
+		if (it != pollBlocks.end() && it->second.branch == vaddr)
+			partner = &it->second;
+	}
+	if (partner == nullptr)
+		return nullptr;
+	// read addresses must not change inside the loop
+	const u32 written = pb.writtenMask | partner->writtenMask;
+	PollLoop loop {};
+	loop.head = vaddr;
+	loop.partner = pb.branch;
+	const u32 blockCount = pb.branch == vaddr ? 1 : 2;
+	const PollBlock *blocks[2] = { &pb, partner };
+	for (u32 b = 0; b < blockCount; b++)
+	{
+		for (u32 i = 0; i < blocks[b]->readCount; i++)
+		{
+			const PollRead& r = blocks[b]->reads[i];
+			if (!r.imm && (written & (1 << r.reg)))
+				return nullptr;
+			loop.reads[loop.readCount++] = r;
+		}
+	}
+	loop.enabled = true;
+	loop.valid = false;
+	PollLoop& stored = pollLoops[vaddr];
+	stored = loop;
+	return &stored;
+}
+
+static bool pollRead(const PollRead& r, const Sh4Context *ctx, u32& value)
+{
+	const u32 addr = (r.imm ? r.addr : ctx->r[r.reg]) + r.off;
+	if (!isRam(addr) || (addr & (r.size - 1)) != 0)
+		return false;
+	switch (r.size)
+	{
+	case 1: value = mem_b[addr & RAM_MASK]; break;
+	case 2: value = ramRead16(addr); break;
+	default: value = ramRead32(addr); break;
+	}
+	return true;
+}
+
+void checkPoll(PollLoop *loop, Sh4Context *ctx)
+{
+	if (!loop->enabled || !ctx->CpuRunning)
+	{
+		loop->valid = false;
+		return;
+	}
+	u32 values[16];
+	for (u32 i = 0; i < loop->readCount; i++)
+		if (!pollRead(loop->reads[i], ctx, values[i]))
+		{
+			loop->valid = false;
+			return;
+		}
+	// Same registers and memory as on the previous visit: the loop is deterministic and writes nothing,
+	// so it would come back here in the same state until an interrupt changes something
+	bool same = loop->valid && ctx->sr.T == loop->T
+			&& memcmp(ctx->r, loop->regs, sizeof(loop->regs)) == 0
+			&& memcmp(values, loop->values, loop->readCount * sizeof(u32)) == 0;
+	loop->valid = true;
+	memcpy(loop->regs, ctx->r, sizeof(loop->regs));
+	loop->T = ctx->sr.T;
+	memcpy(loop->values, values, loop->readCount * sizeof(u32));
+	if (!same || ctx->interrupt_pend != 0 || ctx->sh4_sched_next <= 0)
+		return;
+	// Skip the rest of this timeslice and the whole ones before the next scheduler event, as checkWince() does
+	const int cycles = ctx->cycle_counter > 0 ? ctx->cycle_counter : 0;
+	const int slices = ctx->sh4_sched_next / SH4_TIMESLICE;
+	const s64 skipped = (s64)cycles + (s64)slices * SH4_TIMESLICE;
+	if (skipped <= 0)
+		return;
+	ctx->cycle_counter -= cycles;
+	ctx->sh4_sched_next -= slices * SH4_TIMESLICE;
+	perf::addIdleSkip((u32)skipped);
+}
+
 }
 #endif

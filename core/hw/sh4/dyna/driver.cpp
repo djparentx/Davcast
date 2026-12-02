@@ -13,6 +13,9 @@
 #include "decoder.h"
 #include "ui/perf_counters.h"
 #include "oslib/virtmem.h"
+#if HOST_CPU == CPU_ARM64
+#include "rec-ARM64/blockmap.h"
+#endif
 
 #if FEAT_SHREC != DYNAREC_NONE
 
@@ -172,7 +175,13 @@ static DynarecCodeEntryPtr compilePC(u32 blockcheck_failures)
 	const u32 pc = Sh4cntx.pc;
 
 	if (codeBuffer.getFreeSpace() < 32_KB || pc == 0x8c0000e0 || pc == 0xac010000 || pc == 0xac008300)
+	{
+#if HOST_CPU == CPU_ARM64
+		// DavCast: TEMPORARY diagnostics
+		blockmap::onCacheReset(pc, (u32)(codeBuffer.getFreeSpace() / 1024), codeBuffer.getFreeSpace() < 32_KB ? "space" : "pc");
+#endif
 		Sh4Recompiler::Instance->ResetCache();
+	}
 
 	RuntimeBlockInfo* rbi = sh4Dynarec->allocateBlock();
 

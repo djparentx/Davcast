@@ -384,6 +384,13 @@ public:
 				Mov(x1, x28);
 				GenCallRuntime(idleskip::check);
 			}
+			else if (idleskip::PollLoop *poll = idleskip::matchPoll(block))
+			{
+				// DavCast: polling loop head
+				Mov(x0, reinterpret_cast<uintptr_t>(poll));
+				Mov(x1, x28);
+				GenCallRuntime(idleskip::checkPoll);
+			}
 		}
 		else if (idleskip::matchWince(block))
 		{
@@ -3489,6 +3496,12 @@ public:
 			const uintptr_t ramBase = reinterpret_cast<uintptr_t>(sh4ctx) + sizeof(Sh4Context);
 			const uintptr_t hostAddr = reinterpret_cast<uintptr_t>(faultAddress);
 			const bool area7 = !mmu_enabled() && hostAddr >= ramBase + 0x1C000000 && hostAddr < ramBase + 0x20000000;
+			// DavCast: on-chip RAM page mapped into the fast memory area: retry the access, no stub
+			if (area7 && ocrMapPage((u8 *)(hostAddr & ~(uintptr_t)0xfff), (u32)(hostAddr - ramBase)))
+			{
+				jitWriteProtect(*codeBuffer, true);
+				return true;
+			}
 			DynaCode *stub;
 			if (is_read)
 			{
