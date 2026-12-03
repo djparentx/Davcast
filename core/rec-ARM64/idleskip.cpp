@@ -244,5 +244,53 @@ void check(IdleLoop *loop, Sh4Context *ctx)
 	loop->pr = ctx->pr;
 }
 
+static u16 ramRead16(u32 addr)
+{
+	u16 v;
+	memcpy(&v, &mem_b[addr & RAM_MASK], sizeof(v));
+	return v;
+}
+
+bool matchWince(const RuntimeBlockInfo *block)
+{
+	const u32 pc = block->vaddr;
+	// kernel code in P1, main RAM
+	if (!config::DynarecIdleSkip || (pc >> 29) != 4 || !isRam(pc) || !isRam(pc - 8) || !isRam(pc + 4))
+		return false;
+	return ramRead16(pc - 8) == 0x410e				// ldc r1,sr
+			&& ramRead16(pc - 6) == 0x6090			// mov.b @r9,r0
+			&& ramRead16(pc - 4) == 0x2008			// tst r0,r0
+			&& (ramRead16(pc - 2) & 0xff00) == 0x8b00	// bf resched
+			&& ramRead16(pc) == 0x480b				// jsr @r8
+			&& ramRead16(pc + 2) == 0x0009			// nop
+			&& (ramRead16(pc + 4) & 0xf000) == 0xa000;	// bra loop
+}
+
+void checkWince(Sh4Context *ctx)
+{
+	if (!ctx->CpuRunning || ctx->interrupt_pend != 0 || ctx->sh4_sched_next <= 0)
+		return;
+	// interrupts blocked (the scheduler loop enables them before looking for a thread again)
+	if ((ctx->sr.getFull() & 0x10000000) == 0)
+		return;
+	// OEMIdle must be empty: rts; nop
+	const u32 idle = ctx->r[8];
+	if ((idle >> 29) != 4 || !isRam(idle) || ramRead16(idle) != 0x000b || ramRead16(idle + 2) != 0x0009)
+		return;
+	// reschedule flag still clear
+	const u32 flag = ctx->r[9];
+	if (!isRam(flag) || mem_b[flag & RAM_MASK] != 0)
+		return;
+	// Skip the rest of this timeslice and the whole ones before the next scheduler event,
+	// as if the loop had spun. They only do sh4_sched_next -= SH4_TIMESLICE (see UpdateSystem_INTC).
+	const int cycles = ctx->cycle_counter > 0 ? ctx->cycle_counter : 0;
+	const int slices = ctx->sh4_sched_next / SH4_TIMESLICE;
+	const s64 skipped = (s64)cycles + (s64)slices * SH4_TIMESLICE;
+	if (skipped <= 0)
+		return;
+	ctx->cycle_counter -= cycles;
+	ctx->sh4_sched_next -= slices * SH4_TIMESLICE;
+}
+
 }
 #endif

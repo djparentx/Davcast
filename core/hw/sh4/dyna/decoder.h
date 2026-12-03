@@ -34,6 +34,7 @@ enum NextDecoderOperation
 	NDO_NextOp,     //pc+=2
 	NDO_End,        //End the block, Type = BlockEndType
 	NDO_Delayslot,  //pc+=2, NextOp=DelayOp
+	NDO_Follow,     //DavCast: continue decoding at JumpAddr (bra/bsr target in the same page)
 };
 
 struct RuntimeBlockInfo;

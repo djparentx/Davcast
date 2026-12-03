@@ -58,7 +58,9 @@ void main()
 	vtx_uv.xy *= vpos.z;
 	vpos.w = 1.0;
 #if VTX_DEPTH == 1
-	vpos.z = vpos.z * uniformBuffer.depthScale.x;	// viewport depth range (0, 1), see Drawer
+	// viewport depth range (0, 1), see Drawer. Clamped like gl_FragDepth was: vertices past max z (z >= 2^20
+	// isn't counted in it, e.g. 2D overlays) or behind the camera would be clipped
+	vpos.z = clamp(vpos.z * uniformBuffer.depthScale.x, 0.0, 1.0);
 #else
 	vpos.z = 0.0;
 #endif
@@ -338,10 +340,11 @@ void main()
 	depth = vpos.z;
 	vpos.w = 1.0;
 #if VTX_DEPTH == 1
-	vpos.z = vpos.z * uniformBuffer.depthScale.x;	// viewport depth range (0, 1), see Drawer
-#else
-	vpos.z = 0.0;
+	// depth (0, 1) written per pixel and clamped by the fragment shader: modifier volume vertices aren't
+	// counted in max z, and clipping or per-vertex clamping them breaks the volumes. No depthClamp on Mali-G31
+	depth = vpos.z * uniformBuffer.depthScale.x;
 #endif
+	vpos.z = 0.0;
 #endif
 	gl_Position = vpos;
 }
@@ -358,12 +361,14 @@ layout (push_constant) uniform pushBlock
 
 void main()
 {
+#if VTX_DEPTH == 1
+	gl_FragDepth = clamp(depth, 0.0, 1.0);
+#else
 #if DIV_POS_Z == 1
 	highp float w = 100000.0 / depth;
 #else
 	highp float w = 100000.0 * depth;
 #endif
-#if VTX_DEPTH == 0
 	gl_FragDepth = log2(1.0 + max(w, -0.999999)) / 34.0;
 #endif
 	FragColor = vec4(0.0, 0.0, 0.0, pushConstants.sp_ShaderColor);

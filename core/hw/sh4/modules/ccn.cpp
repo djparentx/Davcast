@@ -1,6 +1,7 @@
 //gah , ccn emulation
 //CCN: Cache and TLB controller
 
+#include "hw/sh4/dyna/blockmanager.h"
 #include "ccn.h"
 #include "mmu.h"
 #include "hw/sh4/sh4_if.h"
@@ -29,10 +30,17 @@ static void CCN_PTEH_write(u32 addr, u32 value)
 	temp.reg_data = value & 0xfffffcff;
 #ifdef FAST_MMU
 	if (temp.ASID != CCN_PTEH.ASID)
+	{
 		mmuAddressLUTFlush(false);
+		CCN_PTEH = temp;
+		mmuLinkTagUpdate();
+		mmuwin::setAsid(temp.ASID);
+		return;
+	}
 #endif
 
 	CCN_PTEH = temp;
+	mmuLinkTagUpdate();
 }
 
 static void CCN_MMUCR_write(u32 addr, u32 value)
@@ -78,6 +86,9 @@ static void CCN_CCR_write(u32 addr, u32 value)
 		temp.OCI = 0;
 	}
 
+	// DavCast: the on-chip RAM pages mapped into the dynarec fast memory area depend on ORA and OIX
+	if (temp.ORA != CCN_CCR.ORA || temp.OIX != CCN_CCR.OIX)
+		ocrUnmapPages();
 	CCN_CCR=temp;
 }
 

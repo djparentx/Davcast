@@ -6,10 +6,15 @@
 #include <algorithm>
 #include <set>
 #include <map>
+#include <unordered_map>
+#include <cstdlib>
+#include <cstring>
 #include "blockmanager.h"
+#include "hw/sh4/modules/mmuwin.h"
 #include "ngen.h"
 
 #include "hw/sh4/sh4_core.h"
+#include "hw/sh4/sh4_mmr.h"
 #include "hw/sh4/sh4_interrupts.h"
 #include "hw/sh4/sh4_mem.h"
 #include "hw/sh4/sh4_opcode_list.h"
@@ -262,9 +267,181 @@ void bm_DiscardBlock(RuntimeBlockInfo* block)
 	block_ptr->Discard();
 }
 
+// DavCast: blocks that were linked with the MMU on
+static std::vector<RuntimeBlockInfoPtr> mmu_linked_blocks;
+
+static bool bm_IsLive(const RuntimeBlockInfoPtr& block)
+{
+	auto it = blkmap.find((void *)block->code);
+	return it != blkmap.end() && it->second == block;
+}
+
+// Blocks stay in the list while linked (links survive TLB changes): removed or unlinked blocks are dropped
+// when the list has doubled since it was last compacted
+static size_t mmuLinkedCompactAt = 4096;
+
+void bm_MmuLinked(const RuntimeBlockInfoPtr& block)
+{
+	if (block->mmuInLinkedList)
+		return;
+	if (mmu_linked_blocks.size() >= mmuLinkedCompactAt)
+	{
+		mmu_linked_blocks.erase(std::remove_if(mmu_linked_blocks.begin(), mmu_linked_blocks.end(), [](const RuntimeBlockInfoPtr& b) {
+			if (bm_IsLive(b) && (b->pBranchBlock != nullptr || b->pNextBlock != nullptr))
+				return false;
+			b->mmuInLinkedList = false;
+			return true;
+		}), mmu_linked_blocks.end());
+		mmuLinkedCompactAt = std::max<size_t>(4096, mmu_linked_blocks.size() * 2);
+	}
+	block->mmuInLinkedList = true;
+	mmu_linked_blocks.push_back(block);
+}
+
+void bm_MmuUnlinkBlock(const RuntimeBlockInfoPtr& block)
+{
+	if (block->pBranchBlock == nullptr && block->pNextBlock == nullptr)
+		return;
+	if (block->pBranchBlock != nullptr)
+		block->pBranchBlock->RemRef(block);
+	if (block->pNextBlock != nullptr && block->pNextBlock != block->pBranchBlock)
+		block->pNextBlock->RemRef(block);
+	block->pBranchBlock = nullptr;
+	block->pNextBlock = nullptr;
+	block->relink_data = 0;
+	block->Relink();
+}
+
+void bm_MmuUnlinkAll()
+{
+	if (mmu_linked_blocks.empty())
+		return;
+	std::vector<RuntimeBlockInfoPtr> blocks;
+	blocks.swap(mmu_linked_blocks);
+	mmuLinkedCompactAt = 4096;
+	for (const RuntimeBlockInfoPtr& block : blocks)
+	{
+		block->mmuInLinkedList = false;
+		if (!bm_IsLive(block) || (block->pBranchBlock == nullptr && block->pNextBlock == nullptr))
+			continue;
+		if (block->pBranchBlock != nullptr)
+			block->pBranchBlock->RemRef(block);
+		if (block->pNextBlock != nullptr && block->pNextBlock != block->pBranchBlock)
+			block->pNextBlock->RemRef(block);
+		block->pBranchBlock = nullptr;
+		block->pNextBlock = nullptr;
+		block->relink_data = 0;
+		block->Relink();
+	}
+}
+
+// DavCast: MMU link tag. The epoch uses 24 bits: when it wraps every link is dropped so old tags can't match again
+u32 mmuLinkTag;
+static u32 mmuLinkEpoch;
+
+void mmuLinkTagUpdate()
+{
+	mmuLinkTag = (CCN_PTEH.ASID & 0xff) | (mmuLinkEpoch << 8);
+}
+
+void mmuLinkTlbChanged()
+{
+	mmuLinkEpoch = (mmuLinkEpoch + 1) & 0xffffff;
+	if (mmuLinkEpoch == 0)
+		bm_MmuUnlinkAll();
+	mmuLinkTagUpdate();
+}
+
+// DavCast: self-modifying code cache (MMU only). Keeps the compiled variants of temp blocks that failed
+// their code check, so code that switches back to an earlier version is not compiled again.
+// A variant is reused only if the guest code at its address is byte for byte the same as when it was
+// compiled, at the same vaddr and FPU mode. Temp blocks keep their own code check, so a stale variant
+// would still fail safely. Variants live in the temp code buffer: the cache is emptied with it.
+namespace smccache
+{
+constexpr size_t MaxVariants = 8;		// per physical address
+constexpr size_t MaxAddresses = 4096;
+
+struct Variant
+{
+	RuntimeBlockInfoPtr block;
+	std::vector<u8> code;	// guest code bytes the block was compiled from
+};
+static std::unordered_map<u32, std::vector<Variant>> variants;	// key: block physical address
+static size_t variantCount;
+static void clear()
+{
+	variants.clear();
+	variantCount = 0;
+}
+
+static bool sameFpuMode(const fpscr_t& a, const fpscr_t& b)
+{
+	return a.PR == b.PR && a.SZ == b.SZ && (a.RM == 1) == (b.RM == 1);
+}
+}	// namespace smccache
+
+void bm_SmcCacheAdd(RuntimeBlockInfo *blk)
+{
+	using namespace smccache;
+	if (!blk->temp_block || blk->read_only || blk->sh4_code_size == 0)
+		return;
+	const u8 *ptr = GetMemPtr(blk->addr, blk->sh4_code_size);
+	if (ptr == nullptr)
+		return;
+	auto it = blkmap.find((void *)blk->code);
+	if (it == blkmap.end())
+		return;
+	if (variants.size() >= MaxAddresses && variants.find(blk->addr) == variants.end())
+		clear();
+	std::vector<Variant>& list = variants[blk->addr];
+	if (list.size() >= MaxVariants)
+	{
+		list.pop_back();	// least recently used
+		variantCount--;
+	}
+	list.insert(list.begin(), Variant{ it->second, std::vector<u8>(ptr, ptr + blk->sh4_code_size) });
+	variantCount++;
+}
+
+// Looks for a cached variant of the code at paddr / vaddr and puts it back in the block map.
+// Returns its RX entry point, or nullptr.
+DynarecCodeEntryPtr bm_SmcCacheInstall(u32 paddr, u32 vaddr, fpscr_t fpscr)
+{
+	using namespace smccache;
+	auto it = variants.find(paddr);
+	if (it == variants.end())
+		return nullptr;
+	if (bm_GetCode(paddr) != ngen_FailedToFindBlock)
+		return nullptr;
+	std::vector<Variant>& list = it->second;
+	for (size_t i = 0; i < list.size(); i++)
+	{
+		Variant& v = list[i];
+		const RuntimeBlockInfoPtr& block = v.block;
+		if (block->vaddr != vaddr || !sameFpuMode(block->fpu_cfg, fpscr))
+			continue;
+		const u8 *ptr = GetMemPtr(paddr, (u32)v.code.size());
+		if (ptr == nullptr || memcmp(ptr, v.code.data(), v.code.size()) != 0)
+			continue;
+		if (blkmap.find((void *)block->code) != blkmap.end())
+			return nullptr;
+		blkmap[(void *)block->code] = block;
+		all_temp_blocks.insert(block);
+		FPCA(paddr) = (DynarecCodeEntryPtr)CC_RW2RX(block->code);
+		if (i != 0)
+			std::rotate(list.begin(), list.begin() + i, list.begin() + i + 1);	// most recently used first
+		return (DynarecCodeEntryPtr)CC_RW2RX(list[0].block->code);
+	}
+	return nullptr;
+}
+
 void bm_Periodical_1s()
 {
 	bm_CleanupDeletedBlocks();
+	// DavCast: drop entries for blocks that no longer exist
+	mmu_linked_blocks.erase(std::remove_if(mmu_linked_blocks.begin(), mmu_linked_blocks.end(),
+			[](const RuntimeBlockInfoPtr& b) { return !bm_IsLive(b); }), mmu_linked_blocks.end());
 }
 
 void bm_vmem_pagefill(void** ptr, u32 size_bytes)
@@ -313,6 +490,14 @@ void bm_LockPage(u32 addr, u32 size)
 		virtmem::region_lock(addrspace::ram_base + 0x0C000000 + addr, size);
 	else
 		virtmem::region_lock(&mem_b[addr], size);
+	// DavCast: direct MMU windows map the same pages
+	mmuwin::onRamLock(addr, size);
+}
+
+// DavCast: main RAM page (offset) holds protected (read_only) blocks
+bool bm_PageHasProtectedBlocks(u32 addr)
+{
+	return !blocks_per_page[(addr & RAM_MASK) / PAGE_SIZE].empty();
 }
 
 void bm_UnlockPage(u32 addr, u32 size)
@@ -326,6 +511,12 @@ void bm_UnlockPage(u32 addr, u32 size)
 
 void bm_ResetCache()
 {
+	smccache::clear();
+	// DavCast: with the CPU stopped (savestate load) reset() rebuilds the main loop at the start of the code
+	// buffer right away, over the old blocks. Relinking them after that wrote their exits into the new main
+	// loop when it's longer than the old one (MMU on after a BIOS boot). Only relink when the old code can still
+	// be running: then reset() only stops the CPU and the main loop is rebuilt later.
+	const bool cpuRunning = Sh4cntx.CpuRunning != 0;
 	sh4Dynarec->reset();
 	addrspace::bm_reset();
 
@@ -336,7 +527,8 @@ void bm_ResetCache()
 		block->pNextBlock = NULL;
 		block->pBranchBlock = NULL;
 		// needed for the transition to full mmu. Could perhaps limit it to the current block.
-		block->Relink();
+		if (cpuRunning)
+			block->Relink();
 		// Avoid circular references
 		block->Discard();
 		del_blocks.push_back(block);
@@ -344,6 +536,11 @@ void bm_ResetCache()
 
 	blkmap.clear();
 	// blkmap includes temp blocks as well
+	for (const RuntimeBlockInfoPtr& block : mmu_linked_blocks)
+		block->mmuInLinkedList = false;
+	mmu_linked_blocks.clear();
+	mmuLinkedCompactAt = 4096;
+	mmuLinkTagUpdate();
 	all_temp_blocks.clear();
 
 	for (size_t i = 0; i < pageCount; i++)
@@ -367,6 +564,7 @@ void bm_ResetCache()
 
 void bm_ResetTempCache(bool full)
 {
+	smccache::clear();
 	if (!full)
 	{
 		for (const auto& block : all_temp_blocks)
@@ -456,6 +654,7 @@ void RuntimeBlockInfo::RemRef(const RuntimeBlockInfoPtr& other)
 
 void RuntimeBlockInfo::Discard()
 {
+	discarded = true;
 	// Update references
 	for (RuntimeBlockInfoPtr& ref : pre_refs)
 	{

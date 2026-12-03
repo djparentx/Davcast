@@ -45,6 +45,9 @@ using namespace vixl::aarch64;
 #include "oslib/virtmem.h"
 #include "emulator.h"
 #include "idleskip.h"
+#include "hw/sh4/modules/mmuwin.h"
+#include "hw/sh4/sh4_cache.h"
+#include <memory>
 #include "cfg/option.h"
 
 struct DynaRBI : RuntimeBlockInfo
@@ -52,6 +55,7 @@ struct DynaRBI : RuntimeBlockInfo
 	DynaRBI(Sh4Context& sh4ctx, Sh4CodeBuffer& codeBuffer)
 	: sh4ctx(sh4ctx), codeBuffer(codeBuffer) {}
 	u32 Relink() override;
+	void MmuPatchTag(u32 cmpOffset, u32 tag, u32 tag2) override;
 
 private:
 	Sh4Context& sh4ctx;
@@ -70,8 +74,10 @@ static DynaCode *arm64_intc_sched;
 static DynaCode *arm64_no_update;
 static DynaCode *blockCheckFail;
 static DynaCode *checkBlockAddr;
+static DynaCode *checkBlockFpuFail;
 static DynaCode *checkBlockFpu;
 static DynaCode *linkBlockGenericStub;
+static DynaCode *mmuRevalidateStub;	// DavCast: lr = linked MMU exit's bl + 4
 static DynaCode *linkBlockBranchStub;
 static DynaCode *linkBlockNextStub;
 static DynaCode *writeStoreQueue32;
@@ -95,11 +101,42 @@ static int directRegIndex(u32 code, u32 base)
 	return -1;
 }
 
-// DavCast: SH4 cycle counter kept in w18 inside generated code (not with the mmu).
+// DavCast: SH4 cycle counter kept in w18 inside generated code.
 // ctx.cycle_counter is only up to date around calls to C code
 static bool ccInReg;
 // lr of a stub calling C code is kept just below the context (Sh4RCB padding)
 constexpr int StubLrOffset = -8;
+
+// DavCast: slow path of a direct MMU store (GenWriteMemoryMmuDirect): translate (can raise the guest exception, then
+// doesn't return) and write. Store queue writes go straight to the SQ buffer (start of Sh4Context), like writeStoreQueue.
+template<typename T>
+static void DYNACALL mmuDirectWrite(u32 vaddr, T data, u32 pc)
+{
+	if (sizeof(T) >= 4 && (vaddr >> 26) == 0x38)
+	{
+		memcpy((u8 *)&p_sh4rcb->cntx + (vaddr & 0x3f), &data, sizeof(T));
+		return;
+	}
+	// DavCast: P4 isn't translated (fast_reg_lut), and F4000000-F4FFFFFF goes to WriteMem_P4 -> OC address array.
+	// Cache flush loops (Spirit of Speed: 225K stores/s) take this path.
+	if constexpr (sizeof(T) == 4)
+	{
+		if ((vaddr >> 24) == 0xF4)
+		{
+			ocache.WriteAddressArray(vaddr, data);
+			return;
+		}
+	}
+	const u32 paddr = mmuDynarecLookup(vaddr, 1, pc);
+	if constexpr (sizeof(T) == 1)
+		addrspace::write8(paddr, data);
+	else if constexpr (sizeof(T) == 2)
+		addrspace::write16(paddr, data);
+	else if constexpr (sizeof(T) == 4)
+		addrspace::write32(paddr, data);
+	else
+		addrspace::write64(paddr, data);
+}
 static_assert(offsetof(Sh4RCB, cntx) - offsetof(Sh4RCB, _pad) >= 8, "no room below Sh4Context");
 
 static int sizeIndex(u32 size) {
@@ -157,6 +194,16 @@ class Arm64Assembler : public MacroAssembler
 	typedef void (MacroAssembler::*Arm64Fop_RRR)(const VRegister&, const VRegister&, const VRegister&);
 
 public:
+	// DavCast: memory accesses of the block being compiled go through the MMU window (GenRead/WriteMemoryMmuDirect)
+	bool memMmuDirect = false;
+	// DavCast: lazy write-back: dirty register to store to the context before a call that can raise the guest exception
+	struct Spill
+	{
+		Sh4RegType reg;
+		u32 host;
+		bool fp;
+	};
+
 	Arm64Assembler(Sh4Context& sh4ctx, Sh4CodeBuffer& codeBuffer)
 	: Arm64Assembler(sh4ctx, codeBuffer, codeBuffer.get()) { }
 
@@ -294,6 +341,11 @@ public:
 		
 		// run register allocator
 		regalloc.DoAlloc(block);
+		// DavCast: lazy write-back needs every memory access to go through a direct access with a slow path
+		regalloc.mmuLazyWriteback = optimise && mmuDirect();
+		// DavCast: self-modifying code (temp) blocks aren't optimised, but their memory accesses still go through the
+		// MMU window (no lazy write-back: the register allocator writes back before each access)
+		memMmuDirect = (optimise || block->temp_block) && mmuDirect();
 
 		// scheduler
 		if (ccInReg)
@@ -330,11 +382,35 @@ public:
 				GenCallRuntime(idleskip::check);
 			}
 		}
+		else if (idleskip::matchWince(block))
+		{
+			// DavCast: WinCE kernel idle loop (GenCallRuntime saves and reloads the cycle counter)
+			Mov(x0, x28);
+			GenCallRuntime(idleskip::checkWince);
+		}
 
 		for (size_t i = 0; i < block->oplist.size(); i++)
 		{
 			shil_opcode& op  = block->oplist[i];
+			const bool memOp = regalloc.mmuLazyWriteback
+					&& (op.op == shop_readm || op.op == shop_writem || op.op == shop_pref);
+			bool rdDirty[2] = { false, false };
+			if (memOp && op.rd.is_reg())
+				for (u32 r = 0; r < op.rd.count() && r < 2; r++)
+					rdDirty[r] = regalloc.IsDirty((Sh4RegType)(op.rd._reg + r));
 			regalloc.OpBegin(&op, i);
+			curSpills.clear();
+			if (memOp)
+			{
+				// DavCast: registers to write back before anything that can raise the guest exception for this op.
+				// A destination is only included with the value it held before this op.
+				regalloc.ForEachDirty([&](Sh4RegType reg, u32 host, bool fp) {
+					if (op.rd.is_reg() && reg >= op.rd._reg && reg < (Sh4RegType)(op.rd._reg + op.rd.count())
+							&& !rdDirty[reg - op.rd._reg])
+						return;
+					curSpills.push_back({ reg, host, fp });
+				});
+			}
 
 			switch (op.op)
 			{
@@ -446,8 +522,23 @@ public:
 				GenCallRuntime(UpdateSR);
 				break;
 			case shop_sync_fpscr:
+			{
+				// DavCast: UpdateFPSCR only swaps banks (FR) and sets the host rounding mode (RM, DN). Without a change
+				// of those bits it only copies fpscr to old_fpscr.
+				Label update, done;
+				Ldr(w9, sh4_context_mem_operand(&sh4ctx.fpscr));
+				Ldr(w10, sh4_context_mem_operand(&sh4ctx.old_fpscr));
+				Eor(w10, w9, w10);
+				Mov(w11, 0x00240003);	// FR (bit 21), DN (bit 18), RM (bits 0-1)
+				Tst(w10, w11);
+				B(&update, ne);
+				Str(w9, sh4_context_mem_operand(&sh4ctx.old_fpscr));
+				B(&done);
+				Bind(&update);
 				Mov(x0, x28);
 				GenCallRuntime(Sh4Context::UpdateFPSCR);
+				Bind(&done);
+			}
 				break;
 
 			case shop_swaplb:
@@ -848,6 +939,26 @@ public:
 					Mov(x1, x28);
 					if (mmu_enabled())
 					{
+						// DavCast: memoized translation, no exception raised. On a translation error: translate
+						// again and raise the exception (do_sqw_mmu_no_ex)
+						Label sqDone;
+						GenCallRuntime(sqWriteMmuFast);
+						Tbnz(w0, 0, &sqDone);	// bool: only the low byte is defined
+						GenSpills(curSpills);
+						if (op.rs1.is_imm())
+							Mov(w0, op.rs1._imm);
+						else if (regalloc.IsAllocg(op.rs1))
+							Mov(w0, regalloc.MapRegister(op.rs1));
+						else
+							Ldr(w0, sh4_context_mem_operand(op.rs1._reg));
+						Mov(x1, x28);
+						Mov(w2, block->vaddr + op.guest_offs - (op.delay_slot ? 1 : 0));	// pc
+						GenCallRuntime(do_sqw_mmu_no_ex);
+						Bind(&sqDone);
+					}
+					else if (mmu_enabled())
+					{
+						GenSpills(curSpills);
 						Mov(w2, block->vaddr + op.guest_offs - (op.delay_slot ? 1 : 0));	// pc
 						GenCallRuntime(do_sqw_mmu_no_ex);
 					}
@@ -1095,8 +1206,10 @@ public:
 
 		block->relink_offset = (u32)GetBuffer()->GetCursorOffset();
 		block->relink_data = 0;
+		block->mmuSlots = mmu_enabled();
 
 		RelinkBlock(block);
+		GenMmuSlowPaths();
 
 		Finalize();
 		jitWriteProtect(codeBuffer, true);
@@ -1277,6 +1390,67 @@ public:
 			Nop();
 	}
 
+	// DavCast: MMU block exit to a static target, fixed size so it can be relinked in place.
+	// Unlinked: set pc, call the link stub (or no_update). Linked: branch to the target block; for translated targets
+	// only if one of its two link tags (ASID | TLB epoch) is mmuLinkTag, else bl mmuRevalidateStub.
+	// Short exits: a link that enters after the target's pc check doesn't store the pc, the target
+	// stores it itself where it's needed (block check fail).
+	// *cmpOffset: host offset from the block's code of the tag movz (the bl is MMU_TAG_BL_OFFSET bytes later), 0: none
+	static constexpr int MMU_EXIT_SLOT = 17;	// instructions
+	void GenMmuExit(RuntimeBlockInfo *block, u32 target, RuntimeBlockInfo *linked, u32 tag, u32 tag2, u32 *cmpOffset,
+			DynaCode *linkStub, bool noLink)
+	{
+		ptrdiff_t start = GetBuffer()->GetCursorOffset();
+		*cmpOffset = 0;
+		const bool linkedMmu = linked != nullptr && mmu_enabled();
+		if (!(linkedMmu && linked->mmuLinkOffset != 0))
+		{
+			Mov_2ops(w29, target);
+			Str(w29, sh4_context_mem_operand(&sh4ctx.pc));
+		}
+		if (linkedMmu)
+		{
+			DynaCode *entry = (DynaCode *)((u8 *)linked->code + linked->mmuLinkOffset);
+			if (fast_reg_lut[target >> 29] == 0)
+			{
+				Mov(x0, reinterpret_cast<uintptr_t>(&mmuLinkTag));
+				Ldr(w0, MemOperand(x0));
+				// block code offset: compiling, the buffer starts at the block; relinking, at code + relink_offset
+				const uintptr_t base = block->code == nullptr ? 0
+						: GetBuffer()->GetStartAddress<uintptr_t>() - reinterpret_cast<uintptr_t>(block->code);
+				const ptrdiff_t cmpAt = GetBuffer()->GetCursorOffset();
+				*cmpOffset = (u32)(base + cmpAt);
+				// fixed layout: movz/movk tag, cmp, movz/movk tag2, ccmp (tag2 if the first differs), b.ne over the b,
+				// b entry, bl mmuRevalidateStub (rdv_MmuRevalidate finds the exit by the bl at the first movz +
+				// MMU_TAG_BL_OFFSET, MmuPatchTag rewrites both tags). A b.eq can't reach every block (+-1 MB)
+				{
+					vixl::ExactAssemblyScope scope(this, 7 * kInstructionSize);
+					movz(w1, tag & 0xffff);
+					movk(w1, tag >> 16, 16);
+					cmp(w0, w1);
+					movz(w2, tag2 & 0xffff);
+					movk(w2, tag2 >> 16, 16);
+					ccmp(w0, w2, ZFlag, ne);
+					b(2, ne);
+				}
+				GenBranch(entry);
+				verify(GetBuffer()->GetCursorOffset() == cmpAt + MMU_TAG_BL_OFFSET);
+				GenCall(mmuRevalidateStub);
+			}
+			else
+			{
+				GenBranch(entry);
+			}
+		}
+		else if (mmu_enabled() && sh4ctx.CpuRunning && !noLink)
+			GenCall(linkStub);
+		else
+			GenBranch(arm64_no_update);
+		while (GetBuffer()->GetCursorOffset() - start < MMU_EXIT_SLOT * 4)
+			Nop();
+		verify(GetBuffer()->GetCursorOffset() - start == MMU_EXIT_SLOT * 4);
+	}
+
 	u32 RelinkBlock(RuntimeBlockInfo *block)
 	{
 		ptrdiff_t start_offset = GetBuffer()->GetCursorOffset();
@@ -1287,6 +1461,12 @@ public:
 		case BET_StaticJump:
 		case BET_StaticCall:
 			// next_pc = block->BranchBlock;
+			if (block->mmuSlots)
+			{
+				GenMmuExit(block, block->BranchBlock, block->pBranchBlock, block->mmuBranchTag, block->mmuBranchTag2, &block->mmuBranchCmp,
+						linkBlockGenericStub, block->temp_block || block->mmuNoLinkBranch);
+				break;
+			}
 #ifndef NO_BLOCK_LINKING
 			if (block->pBranchBlock != NULL)
 			{
@@ -1333,6 +1513,15 @@ public:
 				Label branch_not_taken;
 
 				B(ne, &branch_not_taken);
+				if (block->mmuSlots)
+				{
+					GenMmuExit(block, block->BranchBlock, block->pBranchBlock, block->mmuBranchTag, block->mmuBranchTag2, &block->mmuBranchCmp,
+							linkBlockBranchStub, block->temp_block || block->mmuNoLinkBranch);
+					Bind(&branch_not_taken);
+					GenMmuExit(block, block->NextBlock, block->pNextBlock, block->mmuNextTag, block->mmuNextTag2, &block->mmuNextCmp,
+							linkBlockNextStub, block->temp_block || block->mmuNoLinkNext);
+					break;
+				}
 #ifndef NO_BLOCK_LINKING
 				if (block->pBranchBlock != NULL)
 				{
@@ -1491,7 +1680,7 @@ public:
 		Label no_update;
 		Label intc_sched;
 		Label end_mainloop;
-		ccInReg = !mmu_enabled();
+		ccInReg = true;
 
 		// int arm64_intc_sched(u32 pc, int cycle_counter)
 		arm64_intc_sched = GetCursorAddress<DynaCode *>();
@@ -1568,7 +1757,10 @@ public:
 
 			Bind(&reenterLabel);
 			Ldr(x28, MemOperand(sp));	// Set context
-			Mov(x27, reinterpret_cast<uintptr_t>(mmuAddressLUT));
+			if (mmuwin::enabled())
+				loadMmuWinBase();	// DavCast: x27 is the direct MMU window, the LUT is addressed directly
+			else
+				Mov(x27, reinterpret_cast<uintptr_t>(mmuAddressLUT));
 		}
 		else
 		{
@@ -1604,6 +1796,37 @@ public:
 		}
 		else
 		{
+#ifdef FAST_MMU
+			// DavCast: inline dispatch fast path under Full MMU.
+			// Resolves the target without leaving JIT code when the pc is in P1/P2/P4 (identity)
+			// or hits the instruction translation memo. Anything else uses the C++ slow path.
+			Label slowPath;
+			Label havePaddr;
+			Label notMemo;
+			Tbnz(w29, 0, &slowPath);			// odd pc: WinCE syscall hooks / address error
+			Lsr(w1, w29, 12);					// vpn
+			And(w2, w1, MMU_INSTR_MEMO_SIZE - 1);
+			Mov(x4, reinterpret_cast<uintptr_t>(mmuInstrMemo));
+			Add(x4, x4, Operand(x2, LSL, 3));	// sizeof(MmuInstrMemoEntry) == 8
+			Ldp(w2, w3, MemOperand(x4));		// w2 = vpn tag, w3 = ppn base
+			Cmp(w2, w1);
+			B(&notMemo, ne);
+			And(w2, w29, 0xfff);
+			Orr(w0, w3, w2);
+			B(&havePaddr);
+			Bind(&notMemo);
+			Lsr(w1, w29, 29);					// region: P1=4, P2=5, P4=7 are identity-mapped
+			Mov(w2, 0xB0);
+			Lsr(w2, w2, w1);
+			Tbz(w2, 0, &slowPath);
+			Mov(w0, w29);
+			Bind(&havePaddr);
+			Sub(x2, x28, offsetof(Sh4RCB, cntx));
+			Ubfx(w1, w0, 1, __builtin_ctz(FPCB_SIZE));
+			Ldr(x0, MemOperand(x2, x1, LSL, 3));
+			Br(x0);
+			Bind(&slowPath);
+#endif
 			Mov(w0, w29);
 			GenCallRuntime(bm_GetCodeByVAddr);
 		}
@@ -1678,6 +1901,8 @@ public:
 		Ldr(w10, sh4_context_mem_operand(&sh4ctx.sr.status));
 		Tbz(w10, 15, &fpu_enabled);			// test SR.FD bit
 
+		// DavCast: entry point for inlined FPU checks (w0: vaddr), only reached when SR.FD == 1
+		checkBlockFpuFail = GetCursorAddress<DynaCode *>();
 		Mov(w1, Sh4Ex_FpuDisabled);	// exception code
 		GenCallRuntime(Do_Exception);
 		Ldr(w29, sh4_context_mem_operand(&sh4ctx.pc));
@@ -1726,6 +1951,18 @@ public:
 		Sub(x0, lr, 4);	// go before the call
 		GenCallRuntime(rdv_LinkBlock);	// returns an RX addr
 		Br(x0);
+
+		// DavCast: linked MMU exit with a stale link tag. rdv_MmuRevalidate returns the target's RX link entry,
+		// or nullptr: no_update with the pc it stored
+		mmuRevalidateStub = GetCursorAddress<DynaCode *>();
+		Sub(x0, lr, 4);
+		GenCallRuntime(rdv_MmuRevalidate);
+		Label revalNoUpdate;
+		Cbz(x0, &revalNoUpdate);
+		Br(x0);
+		Bind(&revalNoUpdate);
+		Ldr(w29, sh4_context_mem_operand(&sh4ctx.pc));
+		B(&no_update);
 
 		// Store Queue write handlers
 		Label writeStoreQueue32Label;
@@ -1869,6 +2106,18 @@ private:
 	// Runtime branches/calls need to be adjusted if rx space is different to rw space.
 	// Therefore can't mix GenBranch with GenBranchRuntime!
 
+	// DavCast: lazy write-back: store the dirty registers of the current memory op (they stay valid in their host registers)
+	void GenSpills(const std::vector<Spill>& spills)
+	{
+		for (const Spill& sp : spills)
+		{
+			if (sp.fp)
+				Str(VRegister(sp.host, 32), sh4_context_mem_operand(sp.reg));
+			else
+				Str(Register(sp.host, 32), sh4_context_mem_operand(sp.reg));
+		}
+	}
+
 	// DavCast: with the cycle counter in w18, store it before calling C code and reload it after
 	void ccSave()
 	{
@@ -1910,6 +2159,15 @@ private:
 		ccLoad();
 	}
 
+	// DavCast: generated code loads guest memory through the direct MMU window (x27)
+	static bool mmuDirect() {
+		return mmu_enabled() && mmuwin::enabled();
+	}
+	void loadMmuWinBase() {
+		static_assert(offsetof(Sh4Context, mmuWinBase) % 8 == 0, "mmuWinBase alignment");
+		Ldr(x27, MemOperand(x28, offsetof(Sh4Context, mmuWinBase)));
+	}
+
 	template <typename R, typename... P>
 	void GenCallRuntimeNoSync(R (*function)(P...))
 	{
@@ -1926,6 +2184,9 @@ private:
 			BindToOffset(&function_label, offset);
 			Bl(&function_label);
 		}
+		// DavCast: the ASID (and so the window) can change in any call
+		if (mmuDirect())
+			loadMmuWinBase();
 	}
 
 	void GenCall(DynaCode *function)
@@ -1993,7 +2254,14 @@ private:
 			Label done;
 
 			Lsr(w1, w0, 12);
-			Ldr(w1, MemOperand(x27, x1, LSL, 2));
+			if (mmuDirect())
+			{
+				// DavCast: x27 is the direct MMU window
+				Mov(x2, reinterpret_cast<uintptr_t>(mmuAddressLUT));
+				Ldr(w1, MemOperand(x2, x1, LSL, 2));
+			}
+			else
+				Ldr(w1, MemOperand(x27, x1, LSL, 2));
 			Cbnz(w1, &inCache);
 			Mov(w1, write);
 			Mov(w2, block->vaddr + op.guest_offs - (op.delay_slot ? 2 : 0));	// pc
@@ -2014,6 +2282,11 @@ private:
 		if (optimise && !mmu_enabled() && addrspace::virtmemEnabled())
 		{
 			GenReadMemoryDirect(op);
+			return;
+		}
+		if (memMmuDirect)
+		{
+			GenReadMemoryMmuDirect(op);
 			return;
 		}
 		GenMemAddr(op, &w0);
@@ -2192,6 +2465,249 @@ private:
 		return true;
 	}
 
+	// DavCast: direct memory read with the MMU on, through the window of the current ASID:
+	//     ldr  wDst/sDst/xDst, [x27, wAddr, uxtw]
+	// A fault maps the page (rewrite) or sends the load to its slow path at the end of the block
+	// (full translation, can raise the guest exception), which branches back after the load.
+	void GenReadMemoryMmuDirect(const shil_opcode& op)
+	{
+		const Register& raddr = GenMemAddr(op);
+		const MemOperand mem(x27, raddr.W(), UXTW);
+		const bool allocg = op.size < 8 && regalloc.IsAllocg(op.rd);
+		const bool allocf = op.size == 4 && !allocg && regalloc.IsAllocf(op.rd);
+		// DavCast: 8-byte load into an allocated FP pair: add x9 + ldp, no trip through x0
+		const bool pair = op.size == 8 && regalloc.IsAllocf(op.rd);
+		auto sp = std::make_unique<MmuSlowPath>();
+		sp->spills = curSpills;
+		sp->addr = raddr.W();
+		sp->size = op.size;
+		sp->pc = block->vaddr + op.guest_offs - (op.delay_slot ? 2 : 0);
+		sp->destKind = allocg ? 1 : allocf ? 2 : pair ? 3 : 0;
+		if (allocg)
+			sp->gdest = regalloc.MapRegister(op.rd).W();
+		if (allocf)
+			sp->fdest = regalloc.MapVRegister(op.rd);
+		if (pair)
+		{
+			sp->fdest = regalloc.MapVRegister(op.rd, 0);
+			sp->fdest2 = regalloc.MapVRegister(op.rd, 1);
+			Add(x9, x27, Operand(raddr.W(), UXTW));
+		}
+		if (pair)
+		{
+			vixl::ExactAssemblyScope scope(this, kInstructionSize);
+			sp->fastOffset = (u32)GetBuffer()->GetCursorOffset();
+			ldp(sp->fdest, sp->fdest2, MemOperand(x9));
+		}
+		else
+		{
+			vixl::ExactAssemblyScope scope(this, kInstructionSize);
+			sp->fastOffset = (u32)GetBuffer()->GetCursorOffset();
+			switch (op.size)
+			{
+			case 1:
+				ldrsb(allocg ? sp->gdest : w0, mem);
+				break;
+			case 2:
+				ldrsh(allocg ? sp->gdest : w0, mem);
+				break;
+			case 4:
+				if (allocg)
+					ldr(sp->gdest, mem);
+				else if (allocf)
+					ldr(sp->fdest, mem);
+				else
+					ldr(w0, mem);
+				break;
+			case 8:
+				ldr(x0, mem);
+				break;
+			default:
+				die("1..8 bytes");
+				break;
+			}
+		}
+		Bind(&sp->back);
+		mmuSlowPaths.push_back(std::move(sp));
+		if (pair)
+			;	// loaded in place
+		else if (op.size == 8)
+			host_reg_to_shil_param(op.rd, x0);
+		else if (!allocg && !allocf)
+			host_reg_to_shil_param(op.rd, w0);
+	}
+
+	// DavCast: direct memory write with the MMU on, through the window of the current ASID:
+	//     str  wVal/sVal/xVal, [x27, wAddr, uxtw]
+	// Pages holding protected code are mapped read-only in the windows: a fault unprotects the code page (discards its
+	// blocks) and makes the window page writable, maps the page, or sends the store to its slow path (mmuDirectWrite).
+	void GenWriteMemoryMmuDirect(const shil_opcode& op)
+	{
+		const Register& raddr = GenMemAddr(op);
+		const MemOperand mem(x27, raddr.W(), UXTW);
+		const bool allocg = op.size < 8 && regalloc.IsAllocg(op.rs2);
+		const bool allocf = op.size == 4 && !allocg && regalloc.IsAllocf(op.rs2);
+		// DavCast: 8-byte store of an allocated FP pair: add x9 + stp, no trip through x1
+		const bool pair = op.size == 8 && regalloc.IsAllocf(op.rs2);
+		if (pair)
+			Add(x9, x27, Operand(raddr.W(), UXTW));
+		else if (op.size == 8)
+			shil_param_to_host_reg(op.rs2, x1);
+		else if (!allocg && !allocf)
+			shil_param_to_host_reg(op.rs2, w1);
+		auto sp = std::make_unique<MmuSlowPath>();
+		sp->spills = curSpills;
+		sp->write = true;
+		sp->addr = raddr.W();
+		sp->size = op.size;
+		sp->pc = block->vaddr + op.guest_offs - (op.delay_slot ? 2 : 0);
+		sp->destKind = allocg ? 1 : allocf ? 2 : pair ? 3 : 0;
+		if (allocg)
+			sp->gdest = regalloc.MapRegister(op.rs2).W();
+		if (allocf)
+			sp->fdest = regalloc.MapVRegister(op.rs2);
+		if (pair)
+		{
+			sp->fdest = regalloc.MapVRegister(op.rs2, 0);
+			sp->fdest2 = regalloc.MapVRegister(op.rs2, 1);
+			vixl::ExactAssemblyScope scope(this, kInstructionSize);
+			sp->fastOffset = (u32)GetBuffer()->GetCursorOffset();
+			stp(sp->fdest, sp->fdest2, MemOperand(x9));
+		}
+		else
+		{
+			vixl::ExactAssemblyScope scope(this, kInstructionSize);
+			sp->fastOffset = (u32)GetBuffer()->GetCursorOffset();
+			switch (op.size)
+			{
+			case 1:
+				strb(allocg ? sp->gdest : w1, mem);
+				break;
+			case 2:
+				strh(allocg ? sp->gdest : w1, mem);
+				break;
+			case 4:
+				if (allocg)
+					str(sp->gdest, mem);
+				else if (allocf)
+					str(sp->fdest, mem);
+				else
+					str(w1, mem);
+				break;
+			case 8:
+				str(x1, mem);
+				break;
+			default:
+				die("1..8 bytes");
+				break;
+			}
+		}
+		Bind(&sp->back);
+		mmuSlowPaths.push_back(std::move(sp));
+	}
+
+	void GenMmuSlowPaths()
+	{
+		for (auto& sp : mmuSlowPaths)
+		{
+			Bind(&sp->slow);
+			const u32 slowOffset = (u32)GetBuffer()->GetCursorOffset();
+			if (block->mmuSlowStart == 0)
+				block->mmuSlowStart = slowOffset;
+			block->mmuDirect.push_back({ sp->fastOffset, slowOffset, 0, sp->write });
+			if (!sp->addr.Is(w0))
+				Mov(w0, sp->addr);
+			if (sp->write)
+			{
+				if (sp->size >= 4)
+				{
+					// DavCast: store queue write, straight to sq_buffer at the start of Sh4Context (like mmuDirectWrite)
+					Label notSq;
+					Lsr(w9, sp->addr, 26);
+					Cmp(w9, 0x38);
+					B(&notSq, ne);
+					And(w9, sp->addr, 0x3f);
+					if (sp->destKind == 1)
+						Str(sp->gdest, MemOperand(x28, x9));
+					else if (sp->destKind == 2)
+						Str(sp->fdest, MemOperand(x28, x9));
+					else if (sp->destKind == 3)
+					{
+						Add(x9, x28, x9);
+						Stp(sp->fdest, sp->fdest2, MemOperand(x9));
+					}
+					else if (sp->size == 8)
+						Str(x1, MemOperand(x28, x9));
+					else
+						Str(w1, MemOperand(x28, x9));
+					B(&sp->back);
+					Bind(&notSq);
+				}
+				GenSpills(sp->spills);
+				// value: w1/x1 still holds it, or the allocated register
+				if (sp->destKind == 1)
+					Mov(w1, sp->gdest);
+				else if (sp->destKind == 2)
+					Fmov(w1, sp->fdest);
+				else if (sp->destKind == 3)
+				{
+					Fmov(w1, sp->fdest);
+					Fmov(w15, sp->fdest2);
+					Bfi(x1, x15, 32, 32);
+				}
+				Mov(w2, sp->pc);
+				switch (sp->size)
+				{
+				case 1:
+					GenCallRuntime(mmuDirectWrite<u8>);
+					break;
+				case 2:
+					GenCallRuntime(mmuDirectWrite<u16>);
+					break;
+				case 4:
+					GenCallRuntime(mmuDirectWrite<u32>);
+					break;
+				case 8:
+					GenCallRuntime(mmuDirectWrite<u64>);
+					break;
+				}
+				B(&sp->back);
+				continue;
+			}
+			GenSpills(sp->spills);
+			Mov(w1, 0);
+			Mov(w2, sp->pc);
+			GenCallRuntime(mmuDynarecLookup);
+			switch (sp->size)
+			{
+			case 1:
+				GenCallRuntime(addrspace::read8SX32);
+				break;
+			case 2:
+				GenCallRuntime(addrspace::read16SX32);
+				break;
+			case 4:
+				GenCallRuntime(addrspace::read32);
+				break;
+			case 8:
+				GenCallRuntime(addrspace::read64);
+				break;
+			}
+			if (sp->destKind == 1)
+				Mov(sp->gdest, w0);
+			else if (sp->destKind == 2)
+				Fmov(sp->fdest, w0);
+			else if (sp->destKind == 3)
+			{
+				Fmov(sp->fdest, w0);
+				Lsr(x0, x0, 32);
+				Fmov(sp->fdest2, w0);
+			}
+			B(&sp->back);
+		}
+		mmuSlowPaths.clear();
+	}
+
 	// DavCast: direct memory read without mmu, from and to the allocated registers.
 	//     ubfx x1, xAddr, #0, #29
 	//     ldr  wDst/sDst, [x27, x1]
@@ -2289,6 +2805,11 @@ private:
 		if (optimise && !mmu_enabled() && addrspace::virtmemEnabled())
 		{
 			GenWriteMemoryDirect(op);
+			return;
+		}
+		if (memMmuDirect)
+		{
+			GenWriteMemoryMmuDirect(op);
 			return;
 		}
 		GenMemAddr(op, &w0);
@@ -2438,10 +2959,17 @@ private:
 	{
 		if (mmu_enabled())
 		{
-			// Verify that pc == block->vaddr
+			// Verify that pc == block->vaddr (DavCast: inlined, no stub call on success)
+			Label pcOk;
+			Ldr(w2, sh4_context_mem_operand(&sh4ctx.pc));
 			Mov(w0, block->vaddr);
-			Mov(w1, block->addr);
-			GenCall(checkBlockAddr);
+			Cmp(w2, w0);
+			B(&pcOk, eq);
+			Mov(w0, block->addr);
+			GenBranch(blockCheckFail);
+			Bind(&pcOk);
+			// DavCast: MMU links enter here (the linking exit has set pc to this block's vaddr)
+			block->mmuLinkOffset = (u32)GetBuffer()->GetCursorOffset();
 		}
 
 		if (force_checks)
@@ -2487,6 +3015,12 @@ private:
 			Label blockcheck_success;
 			B(&blockcheck_success);
 			Bind(&blockcheck_fail);
+			if (mmu_enabled())
+			{
+				// DavCast: links can enter without setting the pc (short exits), rdv_BlockCheckFail needs it
+				Mov(w1, block->vaddr);
+				Str(w1, sh4_context_mem_operand(&sh4ctx.pc));
+			}
 			Mov(w0, block->addr);
 			GenBranch(blockCheckFail);
 
@@ -2495,9 +3029,13 @@ private:
 
 		if (mmu_enabled() && block->has_fpu_op)
 		{
-			// Verify that the FPU is enabled
+			// Verify that the FPU is enabled (DavCast: inlined, no stub call when enabled)
+			Label fpuOk;
+			Ldr(w10, sh4_context_mem_operand(&sh4ctx.sr.status));
+			Tbz(w10, 15, &fpuOk);
 			Mov(w0, block->vaddr);
-			GenCall(checkBlockFpu);
+			GenBranch(checkBlockFpuFail);
+			Bind(&fpuOk);
 		}
 	}
 
@@ -2586,6 +3124,24 @@ private:
 	std::vector<const VRegister*> call_fregs;
 	Arm64RegAlloc regalloc;
 	RuntimeBlockInfo* block = NULL;
+	// DavCast: direct MMU loads and stores waiting for their slow path, emitted at the end of the block
+	std::vector<Spill> curSpills;	// for the memory op being compiled
+	struct MmuSlowPath
+	{
+		std::vector<Spill> spills;
+		Label slow;
+		Label back;
+		u32 fastOffset;
+		bool write = false;	// store: destKind, gdest, fdest describe the value
+		Register addr;
+		u32 size;
+		u32 pc;
+		int destKind;	// 0: w0/x0, 1: allocated w register, 2: allocated s register, 3: allocated s register pair (8 bytes)
+		Register gdest;
+		VRegister fdest;
+		VRegister fdest2;	// destKind 3: high half
+	};
+	std::vector<std::unique_ptr<MmuSlowPath>> mmuSlowPaths;
 	const int read_memory_rewrite_size = 5;	// ubfx, add, ldr for fast access. calling a handler can use more than 3 depending on offset
 	const int write_memory_rewrite_size = 5; // ubfx, add, str
 	Sh4Context& sh4ctx;
@@ -2693,8 +3249,50 @@ public:
 		context.pc = (uintptr_t)::handleException;
 	}
 
+	// DavCast: fault on a direct MMU load or store (GenReadMemoryMmuDirect, GenWriteMemoryMmuDirect). Map the page (or make
+	// it writable) and retry, or continue at the access's slow path. An access that keeps hitting something other than main
+	// RAM is rewritten to branch to its slow path.
+	bool mmuDirectFault(host_context_t &context, void *faultAddress)
+	{
+		if (!mmu_enabled() || !mmuwin::enabled())
+			return false;
+		RuntimeBlockInfoPtr block = bm_GetBlock((void *)context.pc);
+		// DavCast: the running block can have been discarded by a store to its own code page (self-modifying code)
+		// earlier in this run: its code stays valid until the deleted blocks are cleaned up
+		if (block == nullptr)
+			block = bm_GetStaleBlock((void *)context.pc);
+		if (block == nullptr || block->mmuDirect.empty())
+			return false;
+		u8 *code = (u8 *)block->code;
+		const u32 offset = (u32)((u8 *)CC_RX2RW((void *)context.pc) - code);
+		for (auto& site : block->mmuDirect)
+		{
+			if (site.fastOffset != offset)
+				continue;
+			const u64 winOffset = (u64)((u8 *)faultAddress - sh4ctx->mmuWinBase);
+			mmuwin::FaultResult res = winOffset < 0x100000000ull ? mmuwin::mapOnFault((u32)winOffset, site.write) : mmuwin::FaultResult::NotRam;
+			if (res == mmuwin::FaultResult::Mapped)
+				return true;
+			if (res == mmuwin::FaultResult::NotRam && ++site.ioHits == 4)
+			{
+				// b slow
+				u32 *insn = (u32 *)(code + site.fastOffset);
+				const s32 dist = ((s32)site.slowOffset - (s32)site.fastOffset) / 4;
+				jitWriteProtect(*codeBuffer, false);
+				*insn = 0x14000000 | ((u32)dist & 0x03FFFFFF);
+				jitWriteProtect(*codeBuffer, true);
+				virtmem::flush_cache(CC_RW2RX((void *)insn), CC_RW2RX((void *)(insn + 1)), insn, insn + 1);
+			}
+			context.pc = (uintptr_t)CC_RW2RX((void *)(code + site.slowOffset));
+			return true;
+		}
+		return false;
+	}
+
 	bool rewrite(host_context_t &context, void *faultAddress) override
 	{
+		if (mmuDirectFault(context, faultAddress))
+			return true;
 		constexpr u32 STR_LDR_MASK = 0xFFE0EC00;
 
 		static const u32 armv8_mem_ops[] = {
@@ -2770,6 +3368,17 @@ public:
 		{
 			const int addrIdx = directRegIndex((prev_op >> 5) & 0x1F, 0);
 			verify(addrIdx >= 0);
+			// DavCast: without mmu the faulting host address is x27 + (sh4 address & 0x1fffffff), x27 being the
+			// memory base just after the context. 1C000000-1EFFFFFF: on-chip RAM (area 7): map the page onto it and
+			// retry the access
+			const uintptr_t ramBase = reinterpret_cast<uintptr_t>(sh4ctx) + sizeof(Sh4Context);
+			const uintptr_t hostAddr = reinterpret_cast<uintptr_t>(faultAddress);
+			if (!mmu_enabled() && hostAddr >= ramBase + 0x1C000000 && hostAddr < ramBase + 0x20000000
+					&& ocrMapPage((u8 *)(hostAddr & ~(uintptr_t)0xfff), (u32)(hostAddr - ramBase)))
+			{
+				jitWriteProtect(*codeBuffer, true);
+				return true;
+			}
 			DynaCode *stub;
 			if (is_read)
 			{
@@ -2821,6 +3430,22 @@ private:
 
 static Arm64Dynarec instance;
 
+// DavCast: movz w1, #tag & 0xffff / movk w1, #tag >> 16, lsl #16 at code + cmpOffset, the same for tag2 in w2 after
+// the cmp (see GenMmuExit)
+void DynaRBI::MmuPatchTag(u32 cmpOffset, u32 tag, u32 tag2)
+{
+	u32 *insn = (u32 *)((u8 *)code + cmpOffset);
+	verify((insn[0] & 0xFFE0001F) == 0x52800001 && (insn[1] & 0xFFE0001F) == 0x72A00001);
+	verify((insn[3] & 0xFFE0001F) == 0x52800002 && (insn[4] & 0xFFE0001F) == 0x72A00002);
+	jitWriteProtect(codeBuffer, false);
+	insn[0] = 0x52800001 | ((tag & 0xffff) << 5);
+	insn[1] = 0x72A00001 | ((tag >> 16) << 5);
+	insn[3] = 0x52800002 | ((tag2 & 0xffff) << 5);
+	insn[4] = 0x72A00002 | ((tag2 >> 16) << 5);
+	jitWriteProtect(codeBuffer, true);
+	virtmem::flush_cache(CC_RW2RX((void *)insn), CC_RW2RX((void *)(insn + 5)), insn, insn + 5);
+}
+
 u32 DynaRBI::Relink()
 {
 #ifndef NO_BLOCK_LINKING
@@ -2830,6 +3455,8 @@ u32 DynaRBI::Relink()
 
 	u32 code_size = compiler->RelinkBlock(this);
 	compiler->Finalize(true);
+	// DavCast: direct MMU slow paths follow the relink code
+	verify(mmuSlowStart == 0 || relink_offset + compiler->GetBuffer()->GetSizeInBytes() <= mmuSlowStart);
 	delete compiler;
 	jitWriteProtect(codeBuffer, true);
 
