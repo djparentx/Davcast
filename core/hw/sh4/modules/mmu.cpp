@@ -468,7 +468,10 @@ void mmu_set_state()
 #ifdef FAST_MMU
 u32 mmuAddressLUT[0x100000];
 MmuInstrMemoEntry mmuInstrMemo[MMU_INSTR_MEMO_SIZE];
-MmuSqMemo mmuSqMemo = { 0xFFFFFFFF, 0, 0 };
+MmuSqMemo mmuSqMemo[MMU_SQ_MEMO_SIZE] = {
+	{ 0xFFFFFFFF, 0, 0 }, { 0xFFFFFFFF, 0, 0 }, { 0xFFFFFFFF, 0, 0 }, { 0xFFFFFFFF, 0, 0 },
+	{ 0xFFFFFFFF, 0, 0 }, { 0xFFFFFFFF, 0, 0 }, { 0xFFFFFFFF, 0, 0 }, { 0xFFFFFFFF, 0, 0 },
+};
 #endif
 
 void MMU_init()

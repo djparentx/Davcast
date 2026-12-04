@@ -52,7 +52,7 @@ static void DYNACALL sqWrite(u32 dest, Sh4Context *ctx)
 	}
 }
 
-// DavCast: sqWrite<true> without the C++ translation chain: the 4K page of the last translation is memoized
+// DavCast: sqWrite<true> without the C++ translation chain: the 4K pages of the last translations are memoized
 // (pages of 4K or more only). A translation error writes nothing and returns false: the generated code then writes
 // back its registers and calls do_sqw_mmu_no_ex, which translates again and raises the guest exception.
 bool DYNACALL sqWriteMmuFast(u32 dest, Sh4Context *ctx)
@@ -65,9 +65,10 @@ bool DYNACALL sqWriteMmuFast(u32 dest, Sh4Context *ctx)
 	}
 	u32 address;
 	const u32 vpn = dest >> 12;
-	if (vpn == mmuSqMemo.vpn && CCN_PTEH.ASID == mmuSqMemo.asid)
+	MmuSqMemo& memo = mmuSqMemo[vpn & (MMU_SQ_MEMO_SIZE - 1)];
+	if (vpn == memo.vpn && CCN_PTEH.ASID == memo.asid)
 	{
-		address = mmuSqMemo.base | (dest & 0xFE0);
+		address = memo.base | (dest & 0xFE0);
 	}
 	else
 	{
@@ -78,9 +79,9 @@ bool DYNACALL sqWriteMmuFast(u32 dest, Sh4Context *ctx)
 		address = paddr & ~31;
 		if ((entry->Data.SZ1 | entry->Data.SZ0) != 0)
 		{
-			mmuSqMemo.vpn = vpn;
-			mmuSqMemo.asid = CCN_PTEH.ASID;
-			mmuSqMemo.base = address & ~0xFFFu;
+			memo.vpn = vpn;
+			memo.asid = CCN_PTEH.ASID;
+			memo.base = address & ~0xFFFu;
 		}
 	}
 	if (((address >> 26) & 7) != 4)

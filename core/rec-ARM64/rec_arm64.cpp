@@ -47,6 +47,7 @@ using namespace vixl::aarch64;
 #include "blockmap.h"
 #include "idleskip.h"
 #include "hw/sh4/modules/mmuwin.h"
+#include "hw/sh4/sh4_cache.h"
 #include <memory>
 #include "cfg/option.h"
 
@@ -116,6 +117,16 @@ static void DYNACALL mmuDirectWrite(u32 vaddr, T data, u32 pc)
 	{
 		memcpy((u8 *)&p_sh4rcb->cntx + (vaddr & 0x3f), &data, sizeof(T));
 		return;
+	}
+	// DavCast: P4 isn't translated (fast_reg_lut), and F4000000-F4FFFFFF goes to WriteMem_P4 -> OC address array.
+	// Cache flush loops (Spirit of Speed: 225K stores/s) take this path.
+	if constexpr (sizeof(T) == 4)
+	{
+		if ((vaddr >> 24) == 0xF4)
+		{
+			ocache.WriteAddressArray(vaddr, data);
+			return;
+		}
 	}
 	const u32 paddr = mmuDynarecLookup(vaddr, 1, pc);
 	if constexpr (sizeof(T) == 1)
@@ -194,6 +205,8 @@ class Arm64Assembler : public MacroAssembler
 	typedef void (MacroAssembler::*Arm64Fop_RRR)(const VRegister&, const VRegister&, const VRegister&);
 
 public:
+	// DavCast: memory accesses of the block being compiled go through the MMU window (GenRead/WriteMemoryMmuDirect)
+	bool memMmuDirect = false;
 	// DavCast: lazy write-back: dirty register to store to the context before a call that can raise the guest exception
 	struct Spill
 	{
@@ -341,6 +354,9 @@ public:
 		regalloc.DoAlloc(block);
 		// DavCast: lazy write-back needs every memory access to go through a direct access with a slow path
 		regalloc.mmuLazyWriteback = optimise && mmuDirect();
+		// DavCast: self-modifying code (temp) blocks aren't optimised, but their memory accesses still go through the
+		// MMU window (no lazy write-back: the register allocator writes back before each access)
+		memMmuDirect = (optimise || block->temp_block) && mmuDirect();
 
 		// scheduler
 		if (ccInReg)
@@ -517,8 +533,23 @@ public:
 				GenCallRuntime(UpdateSR);
 				break;
 			case shop_sync_fpscr:
+			{
+				// DavCast: UpdateFPSCR only swaps banks (FR) and sets the host rounding mode (RM, DN). Without a change
+				// of those bits it only copies fpscr to old_fpscr.
+				Label update, done;
+				Ldr(w9, sh4_context_mem_operand(&sh4ctx.fpscr));
+				Ldr(w10, sh4_context_mem_operand(&sh4ctx.old_fpscr));
+				Eor(w10, w9, w10);
+				Mov(w11, 0x00240003);	// FR (bit 21), DN (bit 18), RM (bits 0-1)
+				Tst(w10, w11);
+				B(&update, ne);
+				Str(w9, sh4_context_mem_operand(&sh4ctx.old_fpscr));
+				B(&done);
+				Bind(&update);
 				Mov(x0, x28);
 				GenCallRuntime(Sh4Context::UpdateFPSCR);
+				Bind(&done);
+			}
 				break;
 
 			case shop_swaplb:
@@ -2264,7 +2295,7 @@ private:
 			GenReadMemoryDirect(op);
 			return;
 		}
-		if (optimise && mmuDirect())
+		if (memMmuDirect)
 		{
 			GenReadMemoryMmuDirect(op);
 			return;
@@ -2787,7 +2818,7 @@ private:
 			GenWriteMemoryDirect(op);
 			return;
 		}
-		if (optimise && mmuDirect())
+		if (memMmuDirect)
 		{
 			GenWriteMemoryMmuDirect(op);
 			return;
@@ -3240,6 +3271,10 @@ public:
 		if (!mmu_enabled() || !mmuwin::enabled())
 			return false;
 		RuntimeBlockInfoPtr block = bm_GetBlock((void *)context.pc);
+		// DavCast: the running block can have been discarded by a store to its own code page (self-modifying code)
+		// earlier in this run: its code stays valid until the deleted blocks are cleaned up
+		if (block == nullptr)
+			block = bm_GetStaleBlock((void *)context.pc);
 		if (block == nullptr || block->mmuDirect.empty())
 			return false;
 		u8 *code = (u8 *)block->code;
@@ -3347,6 +3382,17 @@ public:
 		{
 			const int addrIdx = directRegIndex((prev_op >> 5) & 0x1F, 0);
 			verify(addrIdx >= 0);
+			// DavCast: without mmu the faulting host address is x27 + (sh4 address & 0x1fffffff), x27 being the
+			// memory base just after the context. 1C000000-1EFFFFFF: on-chip RAM (area 7): map the page onto it and
+			// retry the access
+			const uintptr_t ramBase = reinterpret_cast<uintptr_t>(sh4ctx) + sizeof(Sh4Context);
+			const uintptr_t hostAddr = reinterpret_cast<uintptr_t>(faultAddress);
+			if (!mmu_enabled() && hostAddr >= ramBase + 0x1C000000 && hostAddr < ramBase + 0x20000000
+					&& ocrMapPage((u8 *)(hostAddr & ~(uintptr_t)0xfff), (u32)(hostAddr - ramBase)))
+			{
+				jitWriteProtect(*codeBuffer, true);
+				return true;
+			}
 			DynaCode *stub;
 			if (is_read)
 			{

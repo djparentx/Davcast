@@ -86,6 +86,9 @@ static void CCN_CCR_write(u32 addr, u32 value)
 		temp.OCI = 0;
 	}
 
+	// DavCast: the on-chip RAM pages mapped into the dynarec fast memory area depend on ORA and OIX
+	if (temp.ORA != CCN_CCR.ORA || temp.OIX != CCN_CCR.OIX)
+		ocrUnmapPages();
 	CCN_CCR=temp;
 }
 

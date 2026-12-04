@@ -480,7 +480,7 @@ void PipelineManager::CreatePipeline(u32 listType, bool sortTriangles, const Pol
 	vk::PipelineDepthStencilStateCreateInfo pipelineDepthStencilStateCreateInfo
 	(
 	  vk::PipelineDepthStencilStateCreateFlags(), // flags
-	  !area1,                                     // depthTestEnable
+	  true,                                       // depthTestEnable (area1 too: a poly's own triangles overlap, e.g. teeth behind lips)
 	  depthWriteEnable,                           // depthWriteEnable
 	  depthOp,                                    // depthCompareOp
 	  false,                                      // depthBoundTestEnable
