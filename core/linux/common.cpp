@@ -12,6 +12,9 @@
   #include <sys/personality.h>
 #endif
 #include <unistd.h>
+#ifdef DAVCAST_PGO_GEN
+#include <thread>
+#endif
 #ifdef __linux__
 #include <pthread.h>
 #endif
@@ -171,12 +174,34 @@ static void sigintHandler(int)
 }
 #endif
 
+#ifdef DAVCAST_PGO_GEN
+// DavCast: PGO instrumented build only. A killed process (hotkey daemon) writes no profile at exit,
+// so the counters are added to the .gcda files every 30 s
+extern "C" void __gcov_dump();
+extern "C" void __gcov_reset();
+
+static void startPgoDump()
+{
+	std::thread([]() {
+		for (;;)
+		{
+			sleep(30);
+			__gcov_dump();
+			__gcov_reset();
+		}
+	}).detach();
+}
+#endif
+
 void common_linux_setup()
 {
 	linux_fix_personality();
 
 	enable_runfast();
 	os_InstallFaultHandler();
+#ifdef DAVCAST_PGO_GEN
+	startPgoDump();
+#endif
 #if defined(__unix__) && !defined(LIBRETRO) && !defined(__ANDROID__)
 	// exit cleanly on ^C
 	signal(SIGINT, sigintHandler);
