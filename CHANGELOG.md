@@ -11,6 +11,19 @@
 - Vulkan: depth is written by the vertex shader instead of per pixel, so the GPU's early depth/stencil tests work (not used for Naomi 2 or native depth interpolation)
 - 2K2 World Series Baseball: about 35% → about 57% speed (21 → about 34.5 fps); GPU wait now about zero
 
+## Speed (All games)
+- On-chip RAM (1C000000–1FFFFFFF) is memfd-backed and mapped into the fast memory area on fault
+  - Handles OIX 0 and 1
+  - Unmapped on CCR ORA/OIX change, on reset and on deserialize
+- MMU direct window used for self-modifying-code (temp) blocks
+  - `memMmuDirect = (optimise || block->temp_block) && mmuDirect()`
+  - `mmuDirectFault` falls back to `bm_GetStaleBlock`
+- Operand cache address array stores (F4000000–F4FFFFFF) handled directly in `mmuDirectWrite<u32>`
+- Inline `shop_sync_fpscr` (check mask 0x00240003), no call on the common path
+- Store queue MMU memo cut from a larger table to 8 entries (`mmuSqMemo[vpn & 7]`)
+- Dynarec changes in `core/rec-ARM64/rec_arm64.cpp`
+  - `rewrite()` maps on-chip RAM pages on non-MMU faults and retries
+
 ## Speed (WinCE / Full MMU games)
 - Direct MMU: one address window per guest ASID; main RAM pages mapped straight into it
 - Direct loads: one-instruction guest loads through the window; faults map the page or fall back to the slow path

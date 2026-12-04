@@ -55,7 +55,7 @@ static void DYNACALL sqWrite(u32 dest, Sh4Context *ctx)
 	}
 }
 
-// DavCast: sqWrite<true> without the C++ translation chain: the 4K page of the last translation is memoized
+// DavCast: sqWrite<true> without the C++ translation chain: the 4K pages of the last translations are memoized
 // (pages of 4K or more only). A translation error writes nothing and returns false: the generated code then writes
 // back its registers and calls do_sqw_mmu_no_ex, which translates again and raises the guest exception.
 // DAVCAST_SQMEMO=0: only the first memo entry is used (one page)
