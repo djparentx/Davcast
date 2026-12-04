@@ -44,6 +44,47 @@ bool *unprotected_pages;
 static std::set<RuntimeBlockInfo*> *blocks_per_page;
 
 static bm_Map blkmap;
+
+// DavCast: switches, on unless set to 0
+static bool envOn(const char *name)
+{
+	const char *env = getenv(name);
+	return env == nullptr || env[0] != '0';
+}
+
+bool bm_BlockCacheEnabled()
+{
+	static const bool value = envOn("DAVCAST_BLOCKCACHE");
+	return value;
+}
+
+// DavCast: recent bm_GetBlock(guest address) results, so repeated lookups don't search blkmap. An entry is used only
+// if its block hasn't been discarded and is still the block the FPCB points to.
+constexpr u32 ADDR_CACHE_SIZE = 8192;
+static RuntimeBlockInfoPtr addrCache[ADDR_CACHE_SIZE];
+
+// DavCast: re-protection of code pages. A write to a protected page unprotects it for good (until a cache reset),
+// and every block compiled there afterwards compares its guest code on each entry. Pages written to are protected
+// again after a delay: their checked blocks are discarded and compile as write protected. A page that is written
+// again waits twice as long, up to REPROTECT_MAX_DELAY. Pages with self-modifying (temp) blocks are left alone.
+// DAVCAST_REPROTECT=0: off
+struct PageRetry
+{
+	u32 due;		// pageSeconds value to try at
+	u8 delay;		// seconds, 0: never written
+	bool retried;	// has been protected again
+};
+static std::vector<PageRetry> pageRetry;
+static u32 pageSeconds;
+constexpr u32 REPROTECT_FIRST_DELAY = 4;
+constexpr u32 REPROTECT_MAX_DELAY = 64;
+constexpr u32 REPROTECT_MAX_PAGES = 8;	// per second, limits the recompiling
+
+static bool reprotectEnabled()
+{
+	static const bool value = envOn("DAVCAST_REPROTECT");
+	return value;
+}
 // Stats
 u32 protected_blocks;
 u32 unprotected_blocks;
@@ -173,8 +214,16 @@ RuntimeBlockInfoPtr DYNACALL bm_GetBlock(u32 addr)
 
 	if (cde == ngen_FailedToFindBlock)
 		return NULL;
-	else
+	if (!bm_BlockCacheEnabled())
 		return bm_GetBlock((void*)cde);  // Returns RX pointer
+
+	RuntimeBlockInfoPtr& cached = addrCache[(addr >> 1) & (ADDR_CACHE_SIZE - 1)];
+	if (cached != nullptr && !cached->discarded && (void *)CC_RW2RX((void *)cached->code) == (void *)cde)
+		return cached;
+	RuntimeBlockInfoPtr block = bm_GetBlock((void*)cde);
+	if (block != nullptr)
+		cached = block;
+	return block;
 }
 
 // This takes a RX address and returns the info block ptr (RW space)
@@ -235,7 +284,6 @@ void bm_AddBlock(RuntimeBlockInfo* blk)
 
 	verify((void*)bm_GetCode(block->addr) == (void*)ngen_FailedToFindBlock);
 	FPCA(block->addr) = (DynarecCodeEntryPtr)CC_RW2RX(block->code);
-	dispatchGenBump();
 
 #ifdef DYNA_OPROF
 	if (oprofHandle)
@@ -269,7 +317,6 @@ void bm_DiscardBlock(RuntimeBlockInfo* block)
 	// Remove from jump table
 	verify((void*)bm_GetCode(block_ptr->addr) == CC_RW2RX((void*)block_ptr->code));
 	FPCA(block_ptr->addr) = ngen_FailedToFindBlock;
-	dispatchGenBump();
 
 	if (block_ptr->temp_block)
 		all_temp_blocks.erase(block_ptr);
@@ -281,8 +328,12 @@ void bm_DiscardBlock(RuntimeBlockInfo* block)
 // DavCast: blocks that were linked with the MMU on
 static std::vector<RuntimeBlockInfoPtr> mmu_linked_blocks;
 
+// DAVCAST_LIVEFAST=0: search blkmap. Every path that takes a block out of blkmap sets discarded.
 static bool bm_IsLive(const RuntimeBlockInfoPtr& block)
 {
+	static const bool fast = envOn("DAVCAST_LIVEFAST");
+	if (fast)
+		return !block->discarded;
 	auto it = blkmap.find((void *)block->code);
 	return it != blkmap.end() && it->second == block;
 }
@@ -346,30 +397,7 @@ void bm_MmuUnlinkAll()
 	}
 }
 
-// DavCast: dispatch slots
-alignas(64) DynSlot dynSlots[DYN_SLOT_COUNT];
-u32 dispatchGen = 1;
 u32 dynCounters[DcCount];
-
-static void dynSlotsClear()
-{
-	for (DynSlot& slot : dynSlots)
-	{
-		slot.pc = 1;	// odd: never matches, a fill needs an even pc
-		slot.gen = 0;
-		slot.code = nullptr;
-	}
-}
-
-void dispatchGenBump()
-{
-	if (++dispatchGen == 0)
-	{
-		// wrapped: old generations could match again
-		dynSlotsClear();
-		dispatchGen = 1;
-	}
-}
 
 // DavCast: MMU link tag. The epoch uses 24 bits: when it wraps every link is dropped so old tags can't match again
 u32 mmuLinkTag;
@@ -464,9 +492,9 @@ DynarecCodeEntryPtr bm_SmcCacheInstall(u32 paddr, u32 vaddr, fpscr_t fpscr)
 		if (blkmap.find((void *)block->code) != blkmap.end())
 			return nullptr;
 		blkmap[(void *)block->code] = block;
+		block->discarded = false;
 		all_temp_blocks.insert(block);
 		FPCA(paddr) = (DynarecCodeEntryPtr)CC_RW2RX(block->code);
-		dispatchGenBump();
 		if (i != 0)
 			std::rotate(list.begin(), list.begin() + i, list.begin() + i + 1);	// most recently used first
 		return (DynarecCodeEntryPtr)CC_RW2RX(list[0].block->code);
@@ -474,9 +502,94 @@ DynarecCodeEntryPtr bm_SmcCacheInstall(u32 paddr, u32 vaddr, fpscr_t fpscr)
 	return nullptr;
 }
 
+static u32 pageIndex(u32 addr) {
+	return (addr & RAM_MASK) / PAGE_SIZE;
+}
+
+// blocks that SetProtectedFlags could protect, if none of their pages had been written to
+static bool isCheckedRamBlock(const RuntimeBlockInfo& block)
+{
+	return !block.read_only && block.sh4_code_size != 0 && IsOnRam(block.addr) && (block.addr & 0x1FFF0000) != 0x0c000000;
+}
+
+template<typename F>
+static void forEachPage(const RuntimeBlockInfo& block, F f)
+{
+	for (u32 addr = block.addr & ~PAGE_MASK; addr < block.addr + block.sh4_code_size; addr += PAGE_SIZE)
+		f(pageIndex(addr));
+}
+
+// Runs between blocks on the emulation thread. A discarded block that is still running stays in memory (del_blocks)
+// and finishes, as when a write fault discards it.
+static void bm_ReprotectPages()
+{
+	pageSeconds++;
+	if (!reprotectEnabled() || pageRetry.empty())
+		return;
+	enum : u8 { NotDue, Due, HasChecked, SelfModifying, Chosen };
+	static std::vector<u8> state;
+	state.assign(pageCount, NotDue);
+	bool any = false;
+	for (u32 page = 0; page < pageCount; page++)
+		if (unprotected_pages[page] && pageRetry[page].delay != 0 && pageSeconds >= pageRetry[page].due)
+		{
+			state[page] = Due;
+			any = true;
+		}
+	if (!any)
+		return;
+	for (const auto& [_, block] : blkmap)
+	{
+		if (!block->temp_block && !isCheckedRamBlock(*block))
+			continue;
+		const bool temp = block->temp_block;
+		forEachPage(*block, [temp](u32 page) {
+			if (temp && state[page] != NotDue)
+				state[page] = SelfModifying;
+			else if (!temp && state[page] == Due)
+				state[page] = HasChecked;
+		});
+	}
+	u32 chosen = 0;
+	for (u32 page = 0; page < pageCount; page++)
+	{
+		if (state[page] == SelfModifying)
+			pageRetry[page].due = pageSeconds + REPROTECT_MAX_DELAY;
+		else if (state[page] == Due || (state[page] == HasChecked && chosen < REPROTECT_MAX_PAGES))
+		{
+			if (state[page] == HasChecked)
+			{
+				state[page] = Chosen;
+				chosen++;
+				dynCounters[DcReprot]++;	// DavCast: TEMPORARY diagnostics
+			}
+			// the first block compiled on the page locks it again (SetProtectedFlags)
+			unprotected_pages[page] = false;
+			pageRetry[page].retried = true;
+		}
+	}
+	if (chosen == 0)
+		return;
+	std::vector<RuntimeBlockInfoPtr> discard;
+	for (const auto& [_, block] : blkmap)
+	{
+		if (block->temp_block || !isCheckedRamBlock(*block))
+			continue;
+		bool onChosen = false;
+		forEachPage(*block, [&onChosen](u32 page) { onChosen |= state[page] == Chosen; });
+		if (onChosen)
+			discard.push_back(block);
+	}
+	for (const RuntimeBlockInfoPtr& block : discard)
+		bm_DiscardBlock(block.get());
+	dynCounters[DcReprotBlk] += (u32)discard.size();	// DavCast: TEMPORARY diagnostics
+}
+
 void bm_Periodical_1s()
 {
 	bm_CleanupDeletedBlocks();
+	// DavCast: after the cleanup, so the blocks discarded here stay in del_blocks for a second
+	bm_ReprotectPages();
 	// DavCast: drop entries for blocks that no longer exist
 	mmu_linked_blocks.erase(std::remove_if(mmu_linked_blocks.begin(), mmu_linked_blocks.end(),
 			[](const RuntimeBlockInfoPtr& b) { return !bm_IsLive(b); }), mmu_linked_blocks.end());
@@ -492,7 +605,6 @@ void bm_vmem_pagefill(void** ptr, u32 size_bytes)
 
 void bm_Reset()
 {
-	dispatchGenBump();
 	bm_CleanupDeletedBlocks();
 	protected_blocks = 0;
 	unprotected_blocks = 0;
@@ -550,7 +662,6 @@ void bm_UnlockPage(u32 addr, u32 size)
 
 void bm_ResetCache()
 {
-	dispatchGenBump();
 	smccache::clear();
 	// DavCast: with the CPU stopped (savestate load) reset() rebuilds the main loop at the start of the code
 	// buffer right away, over the old blocks. Relinking them after that wrote their exits into the new main
@@ -575,6 +686,8 @@ void bm_ResetCache()
 	}
 
 	blkmap.clear();
+	for (RuntimeBlockInfoPtr& cached : addrCache)
+		cached.reset();
 	// blkmap includes temp blocks as well
 	for (const RuntimeBlockInfoPtr& block : mmu_linked_blocks)
 		block->mmuInLinkedList = false;
@@ -604,12 +717,12 @@ void bm_ResetCache()
 
 void bm_ResetTempCache(bool full)
 {
-	dispatchGenBump();
 	smccache::clear();
 	if (!full)
 	{
 		for (const auto& block : all_temp_blocks)
 		{
+			block->discarded = true;
 			FPCA(block->addr) = ngen_FailedToFindBlock;
 			blkmap.erase((void*)block->code);
 		}
@@ -620,9 +733,10 @@ void bm_ResetTempCache(bool full)
 
 void bm_Init()
 {
-	dynSlotsClear();
 	pageCount = RAM_SIZE_MAX / PAGE_SIZE;
 	unprotected_pages = new bool[pageCount];
+	memset(unprotected_pages, 0, pageCount);
+	pageRetry.assign(pageCount, {});
 	blocks_per_page = new std::set<RuntimeBlockInfo*>[pageCount];
 
 #ifdef DYNA_OPROF
@@ -757,6 +871,16 @@ void bm_RamWriteAccess(u32 addr)
 
 	unprotected_pages[addr / PAGE_SIZE] = true;
 	bm_UnlockPage(addr);
+	if (addr / PAGE_SIZE < pageRetry.size())
+	{
+		PageRetry& retry = pageRetry[addr / PAGE_SIZE];
+		dynCounters[DcPageWrite]++;	// DavCast: TEMPORARY diagnostics
+		if (retry.retried)
+			dynCounters[DcRewrite]++;	// DavCast: TEMPORARY diagnostics
+		retry.delay = retry.delay == 0 ? REPROTECT_FIRST_DELAY : std::min<u32>(retry.delay * 2, REPROTECT_MAX_DELAY);
+		retry.retried = false;
+		retry.due = pageSeconds + retry.delay;
+	}
 	std::set<RuntimeBlockInfo*>& block_list = blocks_per_page[addr / PAGE_SIZE];
 	if (!block_list.empty())
 	{

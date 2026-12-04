@@ -158,7 +158,7 @@ static void writeDiagLog()
 		{
 			diagStart = Clock::now();
 			fprintf(diagLog, "glFinish before swap: %s\n", diagFinishEnabled() ? "ON" : "OFF");
-			fprintf(diagLog, "%7s %6s %6s %8s %8s %6s %7s %6s %7s %8s %8s %7s %7s %8s %8s %6s %5s %7s %7s %6s %6s %5s %5s %5s %5s %5s %5s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %8s %8s %8s %7s %6s %8s %7s %7s %6s %7s %7s %6s %6s %6s %6s %6s %6s %7s %7s %7s %7s %8s %8s %8s %7s %7s %7s %7s %7s %7s %6s %6s %7s\n",
+			fprintf(diagLog, "%7s %6s %6s %8s %8s %6s %7s %6s %7s %8s %8s %7s %7s %8s %8s %6s %5s %7s %7s %6s %6s %5s %5s %5s %5s %5s %5s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %8s %8s %8s %7s %6s %8s %7s %7s %6s %7s %7s %6s %6s %6s %6s %6s %6s %7s %7s %7s %7s %8s %8s %8s %7s %7s %7s %7s %7s %7s %6s %6s %7s %7s %8s %7s %7s\n",
 					"time_s", "fps", "speed%", "frm_avg", "frm_max",
 					"emu%", "emu_ms", "rend%", "rend_ms",
 					"pres_avg", "pres_max", "sync_ms", "finish",
@@ -172,13 +172,14 @@ static void writeDiagLog()
 					"draws", "polys", "pskip", "prog", "texb", "texp", "texpf", "unif", "state",
 					"bmv/s", "itr/s", "dtr/s", "sq/s", "lru%", "h4k/s", "h64k/s", "h1m/s", "chain", "miss/s", "wince/s", "ocrs", "ccrw/s", "ocrmap",
 					"smc/s", "vram/s", "fpcb/s", "win/s", "rewr/s", "wsys/s", "prot/s", "sqmiss/s",
-					"disp/s", "dsmiss/s", "reval/s", "rvfail/s", "link/s", "utlb/s", "dedup/s", "epoch/s", "asid/s", "ftab", "ifb/s");
+					"disp/s", "reval/s", "rvfail/s", "link/s", "utlb/s", "epoch/s", "asid/s", "ftab", "ifb/s",
+					"pgw/s", "reprot/s", "rpblk/s", "repw/s", "memom/s", "f4in/s");
 		}
 	}
 	if (diagLog == nullptr)
 		return;
 	const double t = std::chrono::duration<double>(Clock::now() - diagStart).count();
-	fprintf(diagLog, "%7.1f %6.1f %6.1f %8.2f %8.2f %6.1f %7.2f %6.1f %7.2f %8.2f %8.2f %7.2f %7.2f %8.2f %8.2f %6.2f %5.1f %7.2f %7.2f %6.1f %6.1f %5u %5u %5u %5u %5u %5u %6.1f %6u %6u %6u %6.1f %6.1f %6u %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %8u %8u %8u %7u %6.1f %8u %7u %7u %6.2f %7u %7u %6u %6u %6u %6u %6u %6u %7u %7u %7u %7u %8u %8u %8u %7u %7u %7u %7u %7u %7u %6u %6u %7u\n",
+	fprintf(diagLog, "%7.1f %6.1f %6.1f %8.2f %8.2f %6.1f %7.2f %6.1f %7.2f %8.2f %8.2f %7.2f %7.2f %8.2f %8.2f %6.2f %5.1f %7.2f %7.2f %6.1f %6.1f %5u %5u %5u %5u %5u %5u %6.1f %6u %6u %6u %6.1f %6.1f %6u %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %8u %8u %8u %7u %6.1f %8u %7u %7u %6.2f %7u %7u %6u %6u %6u %6u %6u %6u %7u %7u %7u %7u %8u %8u %8u %7u %7u %7u %7u %7u %7u %6u %6u %7u %7u %8u %7u %7u\n",
 			t, fps, speed, avgFrameTime, maxFrameTime,
 			emuCpuUsage, emuCpuTime, rendCpuUsage, rendCpuTime,
 			presentAvg, presentMax, syncWaitAvg, finishAvg,
@@ -196,9 +197,11 @@ static void writeDiagLog()
 			faultsSec[FaultSmc], faultsSec[FaultVram], faultsSec[FaultFpcb], faultsSec[FaultWin],
 			faultsSec[FaultRewrite] >= faultsSec[FaultWin] ? faultsSec[FaultRewrite] - faultsSec[FaultWin] : 0,
 			mmuWinSyscallsSec, regionProtectsSec, sqMemoMissesSec,
-			dynCountersSec[DcDispatch], dynCountersSec[DcSlotMiss], dynCountersSec[DcReval], dynCountersSec[DcRevalFail],
-			dynCountersSec[DcLink], dynCountersSec[DcUtlb], dynCountersSec[DcDedup], dynCountersSec[DcEpoch],
-			dynCountersSec[DcAsid], fullTableSize, dynCountersSec[DcIfb]);
+			dynCountersSec[DcDispatch], dynCountersSec[DcReval], dynCountersSec[DcRevalFail],
+			dynCountersSec[DcLink], dynCountersSec[DcUtlb], dynCountersSec[DcEpoch],
+			dynCountersSec[DcAsid], fullTableSize, dynCountersSec[DcIfb],
+			dynCountersSec[DcPageWrite], dynCountersSec[DcReprot], dynCountersSec[DcReprotBlk], dynCountersSec[DcRewrite],
+			dynCountersSec[DcMemoMiss], dynCountersSec[DcF4Inline]);
 	fflush(diagLog);
 }
 

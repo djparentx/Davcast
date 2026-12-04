@@ -107,6 +107,8 @@ void bm_Reset();
 void bm_ResetCache();
 void bm_ResetTempCache(bool full);
 void bm_Periodical_1s();
+// DavCast: DAVCAST_BLOCKCACHE=0: block lookups by guest address and rdv_MmuRevalidate use the old paths
+bool bm_BlockCacheEnabled();
 // DavCast: MMU block linking. A linked exit to a translated target compares the link tag it was made under with
 // mmuLinkTag (ASID | TLB epoch << 8). A TLB change only bumps the epoch (mmuLinkTlbChanged); a link with an old
 // epoch is checked again the next time it runs (rdv_MmuRevalidate).
@@ -117,28 +119,22 @@ extern u32 mmuLinkTag;
 constexpr u32 MMU_TAG_BL_OFFSET = 32;	// bytes from a linked exit's first tag movz to its bl mmuRevalidateStub
 void mmuLinkTagUpdate();
 void mmuLinkTlbChanged();
-// DavCast: dispatch slots (MMU). A dynamic or interrupt exit, or an unlinkable static exit, looks up its own slot
-// before going through no_update: { pc, dispatchGen, host code }. A slot is valid while dispatchGen is unchanged:
-// it is bumped by every instruction translation memo flush (TLB write, ASID change, TLB flush) and every FPCB write.
-// Layout read by the ARM64 exit code: 16 bytes, pc at 0, generation at 4, code at 8. Empty slots hold an odd pc.
-struct DynSlot { u32 pc; u32 gen; void *code; };
-constexpr u32 DYN_SLOT_COUNT = 4096;
-static_assert(offsetof(DynSlot, gen) == 4 && offsetof(DynSlot, code) == 8 && sizeof(DynSlot) == 16, "DynSlot layout");
-extern DynSlot dynSlots[DYN_SLOT_COUNT];
-extern u32 dispatchGen;
-void dispatchGenBump();
 // DavCast: TEMPORARY diagnostics, emulation thread counters, read and cleared once per second by perf_counters.cpp
 enum DynCounter {
 	DcDispatch,		// no_update entries
-	DcSlotMiss,		// dispatch slot misses (fill stub entries)
 	DcReval,		// rdv_MmuRevalidate calls
 	DcRevalFail,	// rdv_MmuRevalidate calls that unlinked the exit
 	DcLink,			// rdv_LinkBlock calls
 	DcUtlb,			// UTLB_Sync calls with the MMU on
-	DcDedup,		// UTLB_Sync calls that repeated a cached entry (no epoch bump, no memo flush)
 	DcEpoch,		// link epoch bumps
 	DcAsid,			// ASID changes
 	DcIfb,			// interpreter fallbacks
+	DcPageWrite,	// write faults that unprotected a code page
+	DcReprot,		// pages protected again
+	DcReprotBlk,	// checked blocks discarded to protect their pages again
+	DcRewrite,		// writes to a page that had been protected again
+	DcMemoMiss,		// rdv_MmuRevalidate exit memo misses
+	DcF4Inline,		// operand cache address array stores done inline
 	DcCount
 };
 extern u32 dynCounters[DcCount];

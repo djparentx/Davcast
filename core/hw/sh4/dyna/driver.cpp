@@ -440,14 +440,18 @@ void* DYNACALL rdv_MmuRevalidate(u8* code)
 	// exit memo: the block of a recent exit's bl, valid until the block is discarded (no block map lookup)
 	dynCounters[DcReval]++;	// DavCast: TEMPORARY diagnostics
 	struct MemoEntry { u8 *code; RuntimeBlockInfoPtr rbi; };
-	static MemoEntry *memo = new MemoEntry[1024];	// never freed: no destructor order issue at exit
-	MemoEntry& m = memo[((uintptr_t)code >> 2) & 1023];
+	constexpr u32 MemoSize = 8192;
+	static MemoEntry *memo = new MemoEntry[MemoSize];	// never freed: no destructor order issue at exit
+	const uintptr_t at4 = (uintptr_t)code >> 2;
+	static const u32 memoMask = bm_BlockCacheEnabled() ? MemoSize - 1 : 1023;
+	MemoEntry& m = memo[(at4 ^ (bm_BlockCacheEnabled() ? at4 >> 13 : 0)) & memoMask];
 	RuntimeBlockInfoPtr rbi;
 	bool stale = false;
 	if (m.code == code && m.rbi && !m.rbi->discarded)
 		rbi = m.rbi;
 	else
 	{
+		dynCounters[DcMemoMiss]++;	// DavCast: TEMPORARY diagnostics
 		rbi = bm_GetBlock(code);
 		if (!rbi)
 		{

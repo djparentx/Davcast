@@ -466,6 +466,13 @@ public:
 		}
 	}
 
+	// DavCast: line layout for the inline address array store (rec-ARM64/inline_ops.h)
+	const void *lineData() const { return &lines[0]; }
+	static u32 lineSize() { return sizeof(cache_line); }
+	static u32 validOffset() { return offsetof(cache_line, valid); }
+	static u32 dirtyOffset() { return offsetof(cache_line, dirty); }
+	static u32 addressOffset() { return offsetof(cache_line, address); }
+
 private:
 	struct cache_line {
 		bool valid;

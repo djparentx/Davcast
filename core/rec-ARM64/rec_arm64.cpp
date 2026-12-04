@@ -46,6 +46,7 @@ using namespace vixl::aarch64;
 #include "emulator.h"
 #include "blockmap.h"
 #include "idleskip.h"
+#include "inline_ops.h"
 #include "hw/sh4/modules/mmuwin.h"
 #include "ui/perf_counters.h"
 #include "hw/sh4/sh4_cache.h"
@@ -80,7 +81,6 @@ static DynaCode *checkBlockFpuFail;
 static DynaCode *checkBlockFpu;
 static DynaCode *linkBlockGenericStub;
 static DynaCode *mmuRevalidateStub;	// DavCast: lr = linked MMU exit's bl + 4
-static DynaCode *dynSlotFillStub;	// DavCast: dispatch slot miss: x4 = slot, w29 = pc (stored in the context)
 static DynaCode *linkBlockBranchStub;
 static DynaCode *linkBlockNextStub;
 static DynaCode *writeStoreQueue32;
@@ -187,11 +187,21 @@ static bool smcFast()
 	return value;
 }
 
-// DAVCAST_DYNSLOT=0: MMU dynamic and interrupt exits, and unlinkable static exits, go through no_update
-static bool dynSlot()
+// DAVCAST_FASTCHECK=0: block self-checks compare 8 bytes at a time with a branch after each
+static bool fastCheck()
 {
 	static const bool value = [] {
-		const char *env = getenv("DAVCAST_DYNSLOT");
+		const char *env = getenv("DAVCAST_FASTCHECK");
+		return env == nullptr || env[0] != '0';
+	}();
+	return value;
+}
+
+// DAVCAST_F4INLINE=0: operand cache address array stores call mmuDirectWrite
+static bool f4Inline()
+{
+	static const bool value = [] {
+		const char *env = getenv("DAVCAST_F4INLINE");
 		return env == nullptr || env[0] != '0';
 	}();
 	return value;
@@ -1562,8 +1572,6 @@ public:
 		}
 		else if (mmu_enabled() && sh4ctx.CpuRunning && !noLink)
 			GenCall(linkStub);
-		else if (useDynSlot() && sh4ctx.CpuRunning)
-			GenDynSlotExit();	// DavCast: exit that can't be linked (self-modifying code)
 		else
 			GenBranch(arm64_no_update);
 		while (GetBuffer()->GetCursorOffset() - start < MMU_EXIT_SLOT * 4)
@@ -1722,10 +1730,6 @@ public:
 				// sadly no any easy way to check this at compile time
 				verify(GetBuffer()->GetCursorOffset() - start == 6 * 4);
 			}
-			else if (useDynSlot())
-			{
-				GenDynSlotExit();	// DavCast
-			}
 			else
 			{
 				GenBranch(arm64_no_update);
@@ -1747,10 +1751,7 @@ public:
 			GenCallRuntime(UpdateINTC);
 
 			Ldr(w29, sh4_context_mem_operand(&sh4ctx.pc));
-			if (useDynSlot())
-				GenDynSlotExit();	// DavCast
-			else
-				GenBranch(arm64_no_update);
+			GenBranch(arm64_no_update);
 
 			break;
 
@@ -1808,7 +1809,6 @@ public:
 		Label intc_sched;
 		Label end_mainloop;
 		ccInReg = true;
-		dynSlotFillStub = nullptr;
 
 		// int arm64_intc_sched(u32 pc, int cycle_counter)
 		blockmap::onStubRegion("start", CC_RW2RX(GetCursorAddress<void *>()));	// DavCast: TEMPORARY diagnostics
@@ -2101,48 +2101,6 @@ public:
 		Bind(&revalNoUpdate);
 		Ldr(w29, sh4_context_mem_operand(&sh4ctx.pc));
 		B(&no_update);
-
-#ifdef FAST_MMU
-		if (mmu_enabled())
-		{
-			// DavCast: dispatch slot miss. x4: the exit's slot, w29: next pc (stored in the context).
-			// The no_update fast path (instruction memo or identity region), then the slot is filled with the code and
-			// the current generation. Anything else goes through no_update.
-			blockmap::onStubRegion("dynslotfill", CC_RW2RX(GetCursorAddress<void *>()));	// DavCast: TEMPORARY diagnostics
-			dynSlotFillStub = GetCursorAddress<DynaCode *>();
-			GenDynCounter(DcSlotMiss);	// DavCast: TEMPORARY diagnostics
-			Ldr(w0, MemOperand(x28, offsetof(Sh4Context, CpuRunning)));
-			Cbz(w0, &end_mainloop);
-			Label fillNotMemo;
-			Label fillHavePaddr;
-			Tbnz(w29, 0, &no_update);			// odd pc: WinCE syscall hooks / address error
-			Lsr(w1, w29, 12);					// vpn
-			And(w2, w1, MMU_INSTR_MEMO_SIZE - 1);
-			Mov(x5, reinterpret_cast<uintptr_t>(mmuInstrMemo));
-			Add(x5, x5, Operand(x2, LSL, 3));	// sizeof(MmuInstrMemoEntry) == 8
-			Ldp(w2, w3, MemOperand(x5));		// w2 = vpn tag, w3 = ppn base
-			Cmp(w2, w1);
-			B(&fillNotMemo, ne);
-			And(w2, w29, 0xfff);
-			Orr(w0, w3, w2);
-			B(&fillHavePaddr);
-			Bind(&fillNotMemo);
-			Lsr(w1, w29, 29);					// region: P1=4, P2=5, P4=7 are identity-mapped
-			Mov(w2, 0xB0);
-			Lsr(w2, w2, w1);
-			Tbz(w2, 0, &no_update);
-			Mov(w0, w29);
-			Bind(&fillHavePaddr);
-			Sub(x2, x28, offsetof(Sh4RCB, cntx));
-			Ubfx(w1, w0, 1, __builtin_ctz(FPCB_SIZE));
-			Ldr(x0, MemOperand(x2, x1, LSL, 3));
-			Mov(x5, reinterpret_cast<uintptr_t>(&dispatchGen));
-			Ldr(w3, MemOperand(x5));
-			Stp(w29, w3, MemOperand(x4));
-			Str(x0, MemOperand(x4, offsetof(DynSlot, code)));
-			Br(x0);
-		}
-#endif
 
 		// Store Queue write handlers
 		Label writeStoreQueue32Label;
@@ -2551,41 +2509,6 @@ private:
 		Ldr(w2, MemOperand(x1, lo));
 		Add(w2, w2, 1);
 		Str(w2, MemOperand(x1, lo));
-	}
-
-	static bool useDynSlot() {
-		return mmu_enabled() && dynSlot() && dynSlotFillStub != nullptr;
-	}
-
-	// DavCast: exit through the exit's dispatch slot (see DynSlot). w29 is the next pc, already stored in the
-	// context. Fixed size: DYN_SLOT_EXIT_SIZE instructions. Uses x0-x4.
-	static constexpr int DYN_SLOT_EXIT_SIZE = 11;
-	void GenDynSlotExit()
-	{
-		const ptrdiff_t start = GetBuffer()->GetCursorOffset();
-		const uintptr_t pcRx = reinterpret_cast<uintptr_t>(CC_RW2RX(GetCursorAddress<void *>()));
-		const DynSlot *slot = &dynSlots[((pcRx >> 2) ^ (pcRx >> 14)) & (DYN_SLOT_COUNT - 1)];
-		const uintptr_t slotAddr = reinterpret_cast<uintptr_t>(slot);
-		const uintptr_t genAddr = reinterpret_cast<uintptr_t>(&dispatchGen);
-		const int64_t slotPage = (int64_t)(slotAddr >> 12) - (int64_t)(pcRx >> 12);
-		const int64_t genPage = (int64_t)(genAddr >> 12) - (int64_t)((pcRx + 3 * kInstructionSize) >> 12);
-		verify(slotPage >= -(1 << 20) && slotPage < (1 << 20));
-		verify(genPage >= -(1 << 20) && genPage < (1 << 20));
-		{
-			vixl::ExactAssemblyScope scope(this, 10 * kInstructionSize);
-			adrp(x4, slotPage);
-			add(x4, x4, slotAddr & 0xfff);
-			ldp(w1, w2, MemOperand(x4));					// pc, generation
-			adrp(x3, genPage);
-			ldr(w3, MemOperand(x3, genAddr & 0xfff));		// dispatchGen
-			cmp(w1, w29);
-			ccmp(w2, w3, NoFlag, eq);
-			b(3, ne);										// miss: b fill
-			ldr(x0, MemOperand(x4, offsetof(DynSlot, code)));
-			br(x0);
-		}
-		GenBranch(dynSlotFillStub);
-		verify(GetBuffer()->GetCursorOffset() - start == DYN_SLOT_EXIT_SIZE * 4);
 	}
 
 	// DavCast: generated code loads guest memory through the direct MMU window (x27)
@@ -3087,6 +3010,23 @@ private:
 					B(&sp->back);
 					Bind(&notSq);
 				}
+				// DavCast: cache flush loops (Spirit of Speed) store to the operand cache address array
+				if (sp->size == 4 && p4Fast() && f4Inline())
+				{
+					Label call;
+					if (sp->destKind == 1)
+						Mov(w10, sp->gdest);
+					else if (sp->destKind == 2)
+						Fmov(w10, sp->fdest);
+					else
+						Mov(w10, w1);
+					davcast::genOcAddressWrite(*this, sp->addr, w10, ocache.lineData(), Sh4OCache::lineSize(),
+							Sh4OCache::validOffset(), Sh4OCache::dirtyOffset(), Sh4OCache::addressOffset(), &call);
+					// x11, x12: free, the line is written
+					GenDynCounter(DcF4Inline);	// DavCast: TEMPORARY diagnostics
+					B(&sp->back);
+					Bind(&call);
+				}
 				GenSpills(sp->spills);
 				// value: w1/x1 still holds it, or the allocated register
 				if (sp->destKind == 1)
@@ -3429,7 +3369,9 @@ private:
 			Label blockcheck_fail;
 			s32 sz = block->sh4_code_size;
 			u8* ptr = GetMemPtr(block->addr, sz);
-			if (ptr != NULL)
+			if (ptr != NULL && fastCheck())
+				davcast::genCodeCompare(*this, ptr, sz, &blockcheck_fail);
+			else if (ptr != NULL)
 			{
 				Ldr(x9, reinterpret_cast<uintptr_t>(ptr));
 

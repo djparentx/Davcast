@@ -604,7 +604,6 @@ void mmu_deserialize(Deserializer& deser)
 	deser >> ITLB;
 #ifdef FAST_MMU
 	mmuInstrMemoFlush();
-	mmuUtlbCachedReset();
 #endif
 
 	deser >> sq_remap;

@@ -54,13 +54,12 @@ static u16 bucket_index(u32 address, int size, u32 asid)
 	return ((address >> 20) ^ (address >> 12) ^ (address | asid | (size << 8))) & (NBUCKETS - 1);
 }
 
-// DavCast: true if the entry is now in the table
-static bool cache_entry(const TLB_Entry &entry)
+static void cache_entry(const TLB_Entry &entry)
 {
 	if (entry.Data.SZ0 == 0 && entry.Data.SZ1 == 0)
-		return false;
+		return;
 	if (full_table_size >= std::size(full_table))
-		return false;
+		return;
 
 	full_table[full_table_size].entry = entry;
 
@@ -68,60 +67,18 @@ static bool cache_entry(const TLB_Entry &entry)
 	full_table[full_table_size].next_entry = entry_buckets[bucket];
 	entry_buckets[bucket] = &full_table[full_table_size];
 	full_table_size++;
-	return true;
-}
-
-// DavCast: duplicate UTLB writes. The table keeps every entry ever loaded and a lookup takes the first match in the
-// bucket chain, so writing an entry whose first table match for the same VPN and size is identical (VPN, ASID, data
-// and assistance bits) changes no translation, for any ASID: no link epoch bump, no memo flush, nothing added.
-// utlbCached[i]: the content of UTLB[i] is in the table (a lookup that used it through the LRU pointer gets the same
-// result from the table once the slot is overwritten). False for 1K pages, a full table, after a table flush, and
-// before the first sync of the slot.
-// DAVCAST_TLBDEDUP=0: every UTLB write bumps the epoch and flushes the memos
-static bool utlbCached[64];
-
-static bool tlbDedup()
-{
-	static const bool value = [] {
-		const char *env = getenv("DAVCAST_TLBDEDUP");
-		return env == nullptr || env[0] != '0';
-	}();
-	return value;
-}
-
-static bool isCachedDuplicate(const TLB_Entry &entry)
-{
-	const u32 size = entry.Data.SZ1 * 2 + entry.Data.SZ0;
-	if (size == 0)
-		return false;
-	const u16 bucket = bucket_index(entry.Address.VPN << 10, size, entry.Address.ASID);
-	for (const TLB_LinkedEntry *p = entry_buckets[bucket]; p != nullptr; p = p->next_entry)
-	{
-		if (p->entry.Address.VPN == entry.Address.VPN && p->entry.Data.SZ1 == entry.Data.SZ1
-				&& p->entry.Data.SZ0 == entry.Data.SZ0)
-			return p->entry.Address.reg_data == entry.Address.reg_data
-					&& p->entry.Data.reg_data == entry.Data.reg_data
-					&& p->entry.Assistance.reg_data == entry.Assistance.reg_data;
-	}
-	return false;
 }
 
 static void flush_cache()
 {
 	full_table_size = 0;
 	memset(entry_buckets, 0, sizeof(entry_buckets));
-	memset(utlbCached, 0, sizeof(utlbCached));
 }
 
 // DavCast: TEMPORARY diagnostics, entries in the translation table
 u32 mmuFullTableSize()
 {
 	return full_table_size;
-}
-
-void mmuUtlbCachedReset()
-{
-	memset(utlbCached, 0, sizeof(utlbCached));
 }
 
 template<u32 size>
@@ -246,22 +203,17 @@ bool UTLB_Sync(u32 entry)
 	tlb_entry.Address.VPN &= mmu_mask[sz] >> 10;
 	tlb_entry.Data.PPN &= mmu_mask[sz] >> 10;
 
-	const bool duplicate = mmu_enabled() && tlbDedup() && utlbCached[entry] && isCachedDuplicate(tlb_entry);
 	if (mmu_enabled())
-		dynCounters[DcUtlb]++;	// DavCast: TEMPORARY diagnostics
-	if (duplicate)
-		dynCounters[DcDedup]++;	// DavCast: TEMPORARY diagnostics
-	else
 	{
-		if (mmu_enabled())
-			mmuLinkTlbChanged();
-		mmuInstrMemoFlush();
+		dynCounters[DcUtlb]++;	// DavCast: TEMPORARY diagnostics
+		mmuLinkTlbChanged();
 	}
+	mmuInstrMemoFlush();
 	lru_entry = &tlb_entry;
 	lru_mask = mmu_mask[sz];
 	lru_address = tlb_entry.Address.VPN << 10;
 
-	utlbCached[entry] = duplicate || cache_entry(tlb_entry);
+	cache_entry(tlb_entry);
 	mmuwin::onUtlbWrite(entry);
 
 	if (!mmu_enabled())
@@ -344,7 +296,7 @@ MmuError mmu_full_lookup(u32 va, const TLB_Entry** tlb_entry_ret, u32& rv)
 
 		rv = (entry.Data.PPN << 10) | (va & ~mmu_mask[sz]);
 
-		utlbCached[CCN_MMUCR.URC] = cache_entry(entry);
+		cache_entry(entry);
 		mmuwin::onUtlbWrite(CCN_MMUCR.URC);
 
 		p_sh4rcb->cntx.cycle_counter -= 164;

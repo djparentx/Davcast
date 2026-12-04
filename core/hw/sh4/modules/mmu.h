@@ -61,7 +61,6 @@ constexpr u32 mmu_mask[4] =
 bool UTLB_Sync(u32 entry);
 #ifdef FAST_MMU
 u32 mmuFullTableSize();		// DavCast: TEMPORARY diagnostics
-void mmuUtlbCachedReset();	// DavCast: UTLB contents replaced without UTLB_Sync (savestate load)
 #endif
 void ITLB_Sync(u32 entry);
 
@@ -97,11 +96,8 @@ constexpr u32 MMU_SQ_MEMO_SIZE = 8;
 struct MmuSqMemo { u32 vpn; u32 asid; u32 base; };
 extern MmuSqMemo mmuSqMemo[MMU_SQ_MEMO_SIZE];
 
-void dispatchGenBump();	// blockmanager.cpp: dispatch slots depend on the instruction memo
-
 static inline void mmuInstrMemoFlush()
 {
-	dispatchGenBump();
 	memset(mmuInstrMemo, 0xFF, sizeof(mmuInstrMemo));
 	for (MmuSqMemo& m : mmuSqMemo)
 		m.vpn = 0xFFFFFFFF;
