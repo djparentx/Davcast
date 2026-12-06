@@ -29,6 +29,8 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
+#include <unistd.h>
 #ifndef _WIN32
 #include <time.h>
 #endif
@@ -39,6 +41,7 @@ static constexpr double UPDATE_INTERVAL_MS = 1000.0;
 
 // TEMPORARY diagnostics, remove after optimization
 static constexpr const char *DIAG_LOG_PATH = "/opt/davcast/davcast_diag.log";
+static constexpr const char *BENCH_LOG_PATH = "/opt/davcast/bench.log";
 static constexpr const char *CPU_FREQ_PATH = "/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq";
 static constexpr const char *GPU_FREQ_PATH = "/sys/class/devfreq/ff400000.gpu/cur_freq";
 static constexpr const char *DMC_FREQ_PATH = "/sys/class/devfreq/dmc/cur_freq";
@@ -205,8 +208,61 @@ static void writeDiagLog()
 	fflush(diagLog);
 }
 
+// DAVCAST_BENCH=<seconds>: unattended benchmark. Turns fast-forward on (no vsync, no audio throttle), waits 5 s for the
+// JIT to warm up, measures emulated sh4 cycles and emulation thread CPU time over <seconds>, appends one line to
+// BENCH_LOG_PATH and exits. Combine with Dreamcast.AutoLoadState=yes to start from a savestate. Emulation thread only.
+static void benchTick()
+{
+	static const double seconds = [] {
+		const char *env = getenv("DAVCAST_BENCH");
+		return env != nullptr ? atof(env) : 0.0;
+	}();
+	if (seconds <= 0.0)
+		return;
+	static constexpr double WARMUP_S = 5.0;
+	static Clock::time_point t0;
+	static bool begun = false, measuring = false;
+	static u64 cycles0, cpu0;
+
+	const Clock::time_point now = Clock::now();
+	if (!begun)
+	{
+		begun = true;
+		t0 = now;
+		settings.input.fastForwardMode = true;
+		return;
+	}
+	const double elapsed = std::chrono::duration<double>(now - t0).count();
+	if (!measuring)
+	{
+		if (elapsed < WARMUP_S)
+			return;
+		measuring = true;
+		t0 = now;
+		cycles0 = sh4_sched_now64();
+		cpu0 = threadCpuNs();
+		return;
+	}
+	if (elapsed < seconds)
+		return;
+	const double cycles = (double)(sh4_sched_now64() - cycles0);
+	const double cpuS = (double)(threadCpuNs() - cpu0) / 1e9;
+	FILE *f = fopen(BENCH_LOG_PATH, "a");
+	if (f != nullptr)
+	{
+		const std::string &path = settings.content.path;
+		const size_t slash = path.find_last_of('/');
+		fprintf(f, "%-40s wall %6.2f s  speed %7.1f %%  emu_cpu %6.2f s  emu_busy %5.1f %%\n",
+				path.substr(slash == std::string::npos ? 0 : slash + 1).c_str(), elapsed,
+				cycles / ((double)SH4_MAIN_CLOCK * elapsed) * 100.0, cpuS, cpuS / elapsed * 100.0);
+		fclose(f);
+	}
+	_exit(0);
+}
+
 void onVblank()
 {
+	benchTick();
 	emuCpuNs.store(threadCpuNs(), std::memory_order_relaxed);
 	sh4Cycles.store(sh4_sched_now64(), std::memory_order_relaxed);
 	vblankCount.fetch_add(1, std::memory_order_relaxed);
