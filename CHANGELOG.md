@@ -12,17 +12,11 @@
 - 2K2 World Series Baseball: about 35% → about 57% speed (21 → about 34.5 fps); GPU wait now about zero
 
 ## Speed (All games)
-- On-chip RAM (1C000000–1FFFFFFF) is memfd-backed and mapped into the fast memory area on fault
-  - Handles OIX 0 and 1
-  - Unmapped on CCR ORA/OIX change, on reset and on deserialize
-- MMU direct window used for self-modifying-code (temp) blocks
-  - `memMmuDirect = (optimise || block->temp_block) && mmuDirect()`
-  - `mmuDirectFault` falls back to `bm_GetStaleBlock`
-- Operand cache address array stores (F4000000–F4FFFFFF) handled directly in `mmuDirectWrite<u32>`
-- Inline `shop_sync_fpscr` (check mask 0x00240003), no call on the common path
-- Store queue MMU memo cut from a larger table to 8 entries (`mmuSqMemo[vpn & 7]`)
-- Dynarec changes in `core/rec-ARM64/rec_arm64.cpp`
-  - `rewrite()` maps on-chip RAM pages on non-MMU faults and retries
+- On-chip RAM mapped straight into fast memory, no slow path per access
+- FPSCR sync inlined, no function call on the common path
+- Smaller store queue address memo (8 entries)
+- Compiled blocks start on a 32-byte boundary
+- Profile-guided optimization (PGO)
 
 ## Speed (WinCE / Full MMU games)
 - Direct MMU: one address window per guest ASID; main RAM pages mapped straight into it
@@ -43,6 +37,8 @@
 - Cycle counter kept in a register under the MMU too
 - Self-modifying code cache: compiled variants are reused
 - WinCE idle loop skipping
+- Self-modifying code blocks use the direct MMU window
+- Operand cache address array stores handled directly
 
 ## Display
 - Vulkan rotation for portrait panels, no extra pass
@@ -75,7 +71,6 @@
 - Urban Chaos scene-load hang: stale window pages after TLB updates
 - Urban Chaos stutter: TLB rewrites with the same mapping no longer unmap pages
 - DOA2 2 fps with big blocks: blocks only follow a bra on write-protected pages
-- Savestate load crash: old blocks no longer relinked over the new main loop
 
 ## Discs
 - .m3u playlists: open multi-disc games, with Eject / Insert Disc N in the in-game menu
@@ -90,6 +85,3 @@
 - Config and mappings in /home/ark/.config/davcast/
 - Data in /home/ark/.local/share/davcast/
 - davcast.log now written to /opt/davcast/davcast.log (falls back to $HOME)
-
-## Notes
-- If a game's video plays slowly, lower the SH4 clock for that game
