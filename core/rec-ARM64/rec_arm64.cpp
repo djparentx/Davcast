@@ -3591,6 +3591,19 @@ public:
 	{
 		verify(codeBuffer->getFreeSpace() >= 16 * 1024);
 
+		// DavCast: DAVCAST_BALIGN=16|32|64 pads the code buffer so that each block starts on that boundary
+		static const u32 blockAlign = [] {
+			const char *env = getenv("DAVCAST_BALIGN");
+			const u32 value = env != nullptr ? (u32)atoi(env) : 0;
+			return value == 16 || value == 32 || value == 64 ? value : 0;
+		}();
+		if (blockAlign != 0)
+		{
+			const u32 misaligned = (u32)((uintptr_t)CC_RW2RX(codeBuffer->get()) & (blockAlign - 1));
+			if (misaligned != 0)
+				codeBuffer->advance(blockAlign - misaligned);
+		}
+
 		compiler = new Arm64Assembler(*sh4ctx, *codeBuffer);
 
 		compiler->compileBlock(block, smc_checks, optimise);

@@ -157,8 +157,20 @@ void onCcrWrite(u32 value)
 	fprintf(f, "C %08x\n", value);
 }
 
+static CodeStats totals;
+
+const CodeStats& codeStats()
+{
+	return totals;
+}
+
 void onBlock(const RuntimeBlockInfo *block, const void *rxCode, u32 slowMemOps)
 {
+	totals.blocks++;
+	totals.hostBytes += block->host_code_size;
+	totals.guestOps += block->guest_opcodes;
+	if (block->mmuSlowStart != 0 && block->host_code_size > block->mmuSlowStart)
+		totals.slowBytes += block->host_code_size - block->mmuSlowStart;
 	FILE *f = mapFile();
 	if (f == nullptr)
 		return;

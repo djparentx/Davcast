@@ -208,6 +208,59 @@ static void writeDiagLog()
 	fflush(diagLog);
 }
 
+#include <linux/perf_event.h>
+#include <sys/ioctl.h>
+#include <sys/syscall.h>
+
+// Hardware counters of the calling (emulation) thread: cycles + 6 raw ARMv8 PMU events in one group.
+// Raw events: 0x08 inst retired, 0x01 L1I refill, 0x02 L1I TLB refill, 0x10 branch mispredict, 0x17 L2D refill, 0x03 L1D refill
+namespace
+{
+constexpr int PMU_EVENTS = 7;
+const u64 pmuRaw[PMU_EVENTS] = { 0, 0x08, 0x01, 0x02, 0x10, 0x17, 0x03 };
+int pmuFd[PMU_EVENTS] = { -1, -1, -1, -1, -1, -1, -1 };
+bool pmuOpen = false;
+
+void pmuStart()
+{
+	for (int i = 0; i < PMU_EVENTS; i++)
+	{
+		perf_event_attr attr{};
+		attr.size = sizeof(attr);
+		attr.type = i == 0 ? PERF_TYPE_HARDWARE : PERF_TYPE_RAW;
+		attr.config = i == 0 ? PERF_COUNT_HW_CPU_CYCLES : pmuRaw[i];
+		attr.disabled = i == 0;
+		attr.exclude_hv = 1;
+		attr.read_format = PERF_FORMAT_GROUP | PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING;
+		pmuFd[i] = (int)syscall(SYS_perf_event_open, &attr, 0, -1, i == 0 ? -1 : pmuFd[0], 0);
+		if (pmuFd[i] < 0)
+		{
+			for (int j = 0; j < i; j++)
+				close(pmuFd[j]);
+			return;
+		}
+	}
+	ioctl(pmuFd[0], PERF_EVENT_IOC_RESET, PERF_IOC_FLAG_GROUP);
+	ioctl(pmuFd[0], PERF_EVENT_IOC_ENABLE, PERF_IOC_FLAG_GROUP);
+	pmuOpen = true;
+}
+
+// values[PMU_EVENTS]; false if the counters are unavailable or the group was not scheduled for the whole interval
+bool pmuStop(u64 *values)
+{
+	if (!pmuOpen)
+		return false;
+	ioctl(pmuFd[0], PERF_EVENT_IOC_DISABLE, PERF_IOC_FLAG_GROUP);
+	u64 buf[3 + PMU_EVENTS];	// nr, time_enabled, time_running, values
+	const ssize_t n = read(pmuFd[0], buf, sizeof(buf));
+	if (n < (ssize_t)sizeof(buf) || buf[0] != PMU_EVENTS || buf[1] == 0 || buf[2] != buf[1])
+		return false;
+	for (int i = 0; i < PMU_EVENTS; i++)
+		values[i] = buf[3 + i];
+	return true;
+}
+}
+
 // DAVCAST_BENCH=<seconds>: unattended benchmark. Turns fast-forward on (no vsync, no audio throttle), waits 5 s for the
 // JIT to warm up, measures emulated sh4 cycles and emulation thread CPU time over <seconds>, appends one line to
 // BENCH_LOG_PATH and exits. Combine with Dreamcast.AutoLoadState=yes to start from a savestate. Emulation thread only.
@@ -241,20 +294,40 @@ static void benchTick()
 		t0 = now;
 		cycles0 = sh4_sched_now64();
 		cpu0 = threadCpuNs();
+		pmuStart();
 		return;
 	}
 	if (elapsed < seconds)
 		return;
 	const double cycles = (double)(sh4_sched_now64() - cycles0);
 	const double cpuS = (double)(threadCpuNs() - cpu0) / 1e9;
+	u64 pmu[PMU_EVENTS];
+	const bool havePmu = pmuStop(pmu);
+#if HOST_CPU == CPU_ARM64
+	const blockmap::CodeStats& cs = blockmap::codeStats();
+#else
+	const struct { u64 blocks = 0, hostBytes = 0, guestOps = 0, slowBytes = 0; } cs;
+#endif
+	const char *align = getenv("DAVCAST_BALIGN");
 	FILE *f = fopen(BENCH_LOG_PATH, "a");
 	if (f != nullptr)
 	{
 		const std::string &path = settings.content.path;
 		const size_t slash = path.find_last_of('/');
-		fprintf(f, "%-40s wall %6.2f s  speed %7.1f %%  emu_cpu %6.2f s  emu_busy %5.1f %%\n",
+		fprintf(f, "%-40s wall %6.2f s  speed %7.1f %%  emu_cpu %6.2f s  emu_busy %5.1f %%",
 				path.substr(slash == std::string::npos ? 0 : slash + 1).c_str(), elapsed,
 				cycles / ((double)SH4_MAIN_CLOCK * elapsed) * 100.0, cpuS, cpuS / elapsed * 100.0);
+		if (havePmu && pmu[1] != 0)
+		{
+			const double kinst = (double)pmu[1] / 1000.0;
+			fprintf(f, "  ipc %5.3f  l1i %5.1f  itlb %5.2f  brmis %5.1f  l2 %5.1f  l1d %5.1f",
+					(double)pmu[1] / (double)pmu[0], pmu[2] / kinst, pmu[3] / kinst, pmu[4] / kinst, pmu[5] / kinst, pmu[6] / kinst);
+		}
+		else
+			fprintf(f, "  ipc    n/a  l1i   n/a  itlb   n/a  brmis   n/a  l2   n/a  l1d   n/a");
+		fprintf(f, "  blocks %6llu  B/guest_op %5.1f  slow %4.1f %%  balign %s\n", (unsigned long long)cs.blocks,
+				cs.guestOps != 0 ? (double)cs.hostBytes / (double)cs.guestOps : 0.0,
+				cs.hostBytes != 0 ? (double)cs.slowBytes / (double)cs.hostBytes * 100.0 : 0.0, align != nullptr ? align : "0");
 		fclose(f);
 	}
 	_exit(0);

@@ -24,6 +24,16 @@ struct RuntimeBlockInfo;
 // DAVCAST_DIAG_BLOCKDUMP=1 also writes each block's SHIL ops and host code to /opt/davcast/davcast_blocks.dump
 namespace blockmap
 {
+// Totals over every block compiled so far (emulation thread). slowBytes: host bytes at and after mmuSlowStart
+struct CodeStats
+{
+	u64 blocks = 0;
+	u64 hostBytes = 0;
+	u64 guestOps = 0;
+	u64 slowBytes = 0;
+};
+const CodeStats& codeStats();
+
 #ifndef LIBRETRO
 // Called after the main loop has been (re)generated: everything compiled before is gone
 void onMainloop(const void *start, const void *end);
