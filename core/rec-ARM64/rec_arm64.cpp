@@ -3198,6 +3198,11 @@ public:
 	{
 		verify(codeBuffer->getFreeSpace() >= 16 * 1024);
 
+		// DavCast: each block starts on a 32-byte boundary (Sega Rally 2 +2.5, Spirit of Speed +2.7 points)
+		const u32 misaligned = (u32)((uintptr_t)CC_RW2RX(codeBuffer->get()) & 31);
+		if (misaligned != 0)
+			codeBuffer->advance(32 - misaligned);
+
 		compiler = new Arm64Assembler(*sh4ctx, *codeBuffer);
 
 		compiler->compileBlock(block, smc_checks, optimise);
