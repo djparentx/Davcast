@@ -48,12 +48,43 @@ void Sh4CodeBuffer::advance(u32 size)
 		lastAddr += size;
 }
 
+// DavCast: the unwind info of the main loop is written in the last 128 bytes of the full buffer (end of the temp buffer)
+constexpr u32 TEMP_COLD_TOP = TEMP_CODE_SIZE - 128;
+
 u32 Sh4CodeBuffer::getFreeSpace()
 {
 	if (tempBuffer)
-		return TEMP_CODE_SIZE - tempLastAddr;
+		return (tempColdTop != 0 ? tempColdTop : TEMP_CODE_SIZE) - tempLastAddr;
 	else
-		return CODE_SIZE - lastAddr;
+		return (coldTop != 0 ? coldTop : CODE_SIZE) - lastAddr;
+}
+
+void *Sh4CodeBuffer::getColdTop()
+{
+	if (tempBuffer)
+		return &TempCodeCache[tempColdTop != 0 ? tempColdTop : TEMP_COLD_TOP];
+	else
+		return &CodeCache[coldTop != 0 ? coldTop : CODE_SIZE];
+}
+
+void *Sh4CodeBuffer::allocCold(u32 size)
+{
+	if (tempBuffer)
+	{
+		if (tempColdTop == 0)
+			tempColdTop = TEMP_COLD_TOP;
+		verify(tempColdTop >= tempLastAddr + size);
+		tempColdTop -= size;
+		return &TempCodeCache[tempColdTop];
+	}
+	else
+	{
+		if (coldTop == 0)
+			coldTop = CODE_SIZE;
+		verify(coldTop >= lastAddr + size);
+		coldTop -= size;
+		return &CodeCache[coldTop];
+	}
 }
 
 void *Sh4CodeBuffer::getBase()
@@ -69,9 +100,15 @@ u32 Sh4CodeBuffer::getSize()
 void Sh4CodeBuffer::reset(bool temporary)
 {
 	if (temporary)
+	{
 		tempLastAddr = 0;
+		tempColdTop = 0;
+	}
 	else
+	{
 		lastAddr = 0;
+		coldTop = 0;
+	}
 }
 
 void Sh4Recompiler::clear_temp_cache(bool full)
@@ -123,6 +160,7 @@ bool RuntimeBlockInfo::Setup(u32 rpc,fpscr_t rfpu_cfg)
 	mmuNoLinkBranch = mmuNoLinkNext = false;
 	mmuDirect.clear();
 	mmuSlowStart = 0;
+	mmuColdSize = 0;
 	code=0;
 	has_jcond=false;
 	BranchBlock = NullAddress;

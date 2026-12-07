@@ -207,6 +207,17 @@ static bool f4Inline()
 	return value;
 }
 
+// DavCast: MMU slow paths in a cold region at the top of the code buffer instead of after each block, so the hot
+// code of consecutive blocks is packed together (DAVCAST_COLDSPLIT=0: slow paths after each block, as before)
+static bool coldSplit()
+{
+	static const bool value = [] {
+		const char *env = getenv("DAVCAST_COLDSPLIT");
+		return env == nullptr || env[0] != '0';
+	}();
+	return value;
+}
+
 // DAVCAST_DBLFAST=0: double precision (PR=1) fadd, fsub, fmul, fdiv, fsqrt, fabs, fcmp/eq, fcmp/gt, float, ftrc,
 // fcnvds and fcnvsd call the interpreter
 static bool dblFast()
@@ -298,7 +309,11 @@ public:
 	: Arm64Assembler(sh4ctx, codeBuffer, codeBuffer.get()) { }
 
 	Arm64Assembler(Sh4Context& sh4ctx, Sh4CodeBuffer& codeBuffer, void *buffer)
-	: MacroAssembler((u8 *)buffer, codeBuffer.getFreeSpace()), regalloc(this), sh4ctx(sh4ctx), codeBuffer(codeBuffer)
+	: Arm64Assembler(sh4ctx, codeBuffer, buffer, codeBuffer.getFreeSpace()) { }
+
+	// DavCast: explicit capacity (cold region slow paths)
+	Arm64Assembler(Sh4Context& sh4ctx, Sh4CodeBuffer& codeBuffer, void *buffer, size_t capacity)
+	: MacroAssembler((u8 *)buffer, capacity), regalloc(this), sh4ctx(sh4ctx), codeBuffer(codeBuffer)
 	{
 		call_regs.push_back((const WRegister*)&w0);
 		call_regs.push_back((const WRegister*)&w1);
@@ -1328,9 +1343,16 @@ public:
 		block->mmuSlots = mmu_enabled();
 
 		RelinkBlock(block);
-		GenMmuSlowPaths();
+		// DavCast: slow paths in the cold region if there is room for them (estimate), else after the block
+		const bool cold = coldSplit() && !mmuSlowPaths.empty()
+				&& GetBuffer()->GetCursorOffset() + COLD_HOT_MARGIN + mmuSlowPaths.size() * COLD_SLOW_PATH_MAX
+						<= codeBuffer.getFreeSpace();
+		if (!cold)
+			GenMmuSlowPaths();
 
 		Finalize();
+		if (cold)
+			GenMmuSlowPathsCold();
 		jitWriteProtect(codeBuffer, true);
 	}
 
@@ -2973,6 +2995,7 @@ private:
 		mmuSlowPaths.push_back(std::move(sp));
 	}
 
+	// Slow paths after the block (DAVCAST_COLDSPLIT=0, or not enough room for the cold region)
 	void GenMmuSlowPaths()
 	{
 		for (auto& sp : mmuSlowPaths)
@@ -2982,6 +3005,65 @@ private:
 			if (block->mmuSlowStart == 0)
 				block->mmuSlowStart = slowOffset;
 			block->mmuDirect.push_back({ sp->fastOffset, slowOffset, 0, sp->write });
+			EmitMmuSlowPath(*sp, &sp->back);
+		}
+		mmuSlowPaths.clear();
+	}
+
+	struct MmuSlowPath;	// DavCast: declared below
+
+	// DavCast: estimate used to decide if the slow paths of a block fit in the cold region
+	static constexpr size_t COLD_SLOW_PATH_MAX = 512;
+	static constexpr size_t COLD_HOT_MARGIN = 8 * 1024;
+
+	// DavCast: slow paths in the cold region, after the hot code is finalized (DAVCAST_COLDSPLIT).
+	// Pass 1 writes them right after the hot code to measure their size, pass 2 writes them again at the cold top.
+	// Pass 1 is overwritten by later blocks. Each slow path branches back to the hot code with an absolute target.
+	void GenMmuSlowPathsCold()
+	{
+		u8 *code = (u8 *)block->code;
+		std::vector<u32> backOffsets;
+		for (auto& sp : mmuSlowPaths)
+			backOffsets.push_back((u32)(GetLabelAddress<u8 *>(&sp->back) - code));
+
+		u8 *pass1 = (u8 *)codeBuffer.get();
+		const u32 size1 = emitColdSlowPaths(pass1, codeBuffer.getFreeSpace(), code, backOffsets, nullptr);
+		const u32 size = (size1 + 15) & ~15u;
+		u8 *cold = (u8 *)codeBuffer.allocCold(size);
+		std::vector<u32> slowOffsets;
+		const u32 size2 = emitColdSlowPaths(cold, size, code, backOffsets, &slowOffsets);
+		verify(size2 == size1);
+		for (size_t i = 0; i < mmuSlowPaths.size(); i++)
+			block->mmuDirect.push_back({ mmuSlowPaths[i]->fastOffset, slowOffsets[i], 0, mmuSlowPaths[i]->write });
+		block->mmuColdSize = size;
+		mmuSlowPaths.clear();
+	}
+
+	// Writes the slow paths at 'buffer' (capacity bytes), returns their size. slowOffsets: offset of each slow path from
+	// the block code start.
+	u32 emitColdSlowPaths(u8 *buffer, size_t capacity, u8 *code, const std::vector<u32>& backOffsets,
+			std::vector<u32> *slowOffsets)
+	{
+		Arm64Assembler as(sh4ctx, codeBuffer, buffer, capacity);
+		for (size_t i = 0; i < mmuSlowPaths.size(); i++)
+		{
+			if (slowOffsets != nullptr)
+				slowOffsets->push_back((u32)(buffer + as.GetBuffer()->GetCursorOffset() - code));
+			Label back;
+			as.BindToOffset(&back, (ptrdiff_t)(code + backOffsets[i]) - (ptrdiff_t)buffer);
+			as.EmitMmuSlowPath(*mmuSlowPaths[i], &back);
+		}
+		as.FinalizeCode();
+		const u32 size = (u32)as.GetBuffer()->GetSizeInBytes();
+		virtmem::flush_cache(CC_RW2RX(buffer), CC_RW2RX(buffer + size), buffer, buffer + size);
+		return size;
+	}
+
+	// One slow path, ending with a branch to 'back' (bound in this assembler)
+	void EmitMmuSlowPath(MmuSlowPath& slowPath, Label *back)
+	{
+		MmuSlowPath *sp = &slowPath;
+		{
 			if (!sp->addr.Is(w0))
 				Mov(w0, sp->addr);
 			if (sp->write)
@@ -3007,7 +3089,7 @@ private:
 						Str(x1, MemOperand(x28, x9));
 					else
 						Str(w1, MemOperand(x28, x9));
-					B(&sp->back);
+					B(back);
 					Bind(&notSq);
 				}
 				// DavCast: cache flush loops (Spirit of Speed) store to the operand cache address array
@@ -3024,7 +3106,7 @@ private:
 							Sh4OCache::validOffset(), Sh4OCache::dirtyOffset(), Sh4OCache::addressOffset(), &call);
 					// x11, x12: free, the line is written
 					GenDynCounter(DcF4Inline);	// DavCast: TEMPORARY diagnostics
-					B(&sp->back);
+					B(back);
 					Bind(&call);
 				}
 				GenSpills(sp->spills);
@@ -3055,8 +3137,8 @@ private:
 					GenCallRuntime(mmuDirectWrite<u64>);
 					break;
 				}
-				B(&sp->back);
-				continue;
+				B(back);
+				return;
 			}
 			GenSpills(sp->spills);
 			Mov(w1, 0);
@@ -3087,9 +3169,8 @@ private:
 				Lsr(x0, x0, 32);
 				Fmov(sp->fdest2, w0);
 			}
-			B(&sp->back);
+			B(back);
 		}
-		mmuSlowPaths.clear();
 	}
 
 	// DavCast: direct memory read without mmu, from and to the allocated registers.

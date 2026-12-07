@@ -167,10 +167,11 @@ const CodeStats& codeStats()
 void onBlock(const RuntimeBlockInfo *block, const void *rxCode, u32 slowMemOps)
 {
 	totals.blocks++;
-	totals.hostBytes += block->host_code_size;
+	totals.hostBytes += block->host_code_size + block->mmuColdSize;
 	totals.guestOps += block->guest_opcodes;
 	if (block->mmuSlowStart != 0 && block->host_code_size > block->mmuSlowStart)
 		totals.slowBytes += block->host_code_size - block->mmuSlowStart;
+	totals.slowBytes += block->mmuColdSize;	// DavCast: slow paths in the cold region (DAVCAST_COLDSPLIT)
 	FILE *f = mapFile();
 	if (f == nullptr)
 		return;

@@ -74,9 +74,18 @@ public:
 	// Reset main or temp code buffer position to 0 (internal use)
 	void reset(bool temporary);
 
+	// DavCast: cold code (MMU slow paths) grows down from the top of the selected buffer, hot code grows up from 0.
+	// getFreeSpace() is the gap between the two.
+	// Address of the current cold top (cold code ends here)
+	void *getColdTop();
+	// Move the cold top down by 'size' bytes and return the new cold top, where 'size' bytes of cold code can be written
+	void *allocCold(u32 size);
+
 private:
 	u32 lastAddr = 0;
 	u32 tempLastAddr = 0;
+	u32 coldTop = 0;		// DavCast: offset of the cold top in the main buffer (set by reset)
+	u32 tempColdTop = 0;	// DavCast: offset of the cold top in the temp buffer (set by reset)
 	bool tempBuffer = false;
 };
 

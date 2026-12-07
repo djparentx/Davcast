@@ -65,6 +65,7 @@ struct RuntimeBlockInfo
 	};
 	std::vector<MmuDirectSite> mmuDirect;
 	u32 mmuSlowStart;	// host offset of the first slow path (Relink must stay below it), 0 if none
+	u32 mmuColdSize;	// DavCast: bytes of slow paths in the cold region (DAVCAST_COLDSPLIT), 0 if inline or none
 
 	BlockEndType BlockType;
 	bool has_jcond;
