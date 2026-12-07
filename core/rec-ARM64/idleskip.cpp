@@ -280,28 +280,49 @@ bool matchWince(const RuntimeBlockInfo *block)
 
 void checkWince(Sh4Context *ctx)
 {
-	if (!ctx->CpuRunning || ctx->interrupt_pend != 0 || ctx->sh4_sched_next <= 0)
+	perf::onWinceIdle(perf::WiCall);
+	if (!ctx->CpuRunning) {
+		perf::onWinceIdle(perf::WiRun);
 		return;
+	}
+	if (ctx->interrupt_pend != 0) {
+		perf::onWinceIdle(perf::WiInt);
+		return;
+	}
+	if (ctx->sh4_sched_next <= 0) {
+		perf::onWinceIdle(perf::WiSched);
+		return;
+	}
 	// interrupts blocked (the scheduler loop enables them before looking for a thread again)
-	if ((ctx->sr.getFull() & 0x10000000) == 0)
+	if ((ctx->sr.getFull() & 0x10000000) == 0) {
+		perf::onWinceIdle(perf::WiBl);
 		return;
+	}
 	// OEMIdle must be empty: rts; nop
 	const u32 idle = ctx->r[8];
-	if ((idle >> 29) != 4 || !isRam(idle) || ramRead16(idle) != 0x000b || ramRead16(idle + 2) != 0x0009)
+	if ((idle >> 29) != 4 || !isRam(idle) || ramRead16(idle) != 0x000b || ramRead16(idle + 2) != 0x0009) {
+		perf::onWinceIdle(perf::WiOem);
 		return;
+	}
 	// reschedule flag still clear
 	const u32 flag = ctx->r[9];
-	if (!isRam(flag) || mem_b[flag & RAM_MASK] != 0)
+	if (!isRam(flag) || mem_b[flag & RAM_MASK] != 0) {
+		perf::onWinceIdle(perf::WiFlag);
 		return;
+	}
 	// Skip the rest of this timeslice and the whole ones before the next scheduler event,
 	// as if the loop had spun. They only do sh4_sched_next -= SH4_TIMESLICE (see UpdateSystem_INTC).
 	const int cycles = ctx->cycle_counter > 0 ? ctx->cycle_counter : 0;
 	const int slices = ctx->sh4_sched_next / SH4_TIMESLICE;
 	const s64 skipped = (s64)cycles + (s64)slices * SH4_TIMESLICE;
-	if (skipped <= 0)
+	if (skipped <= 0) {
+		perf::onWinceIdle(perf::WiSched);
 		return;
+	}
 	ctx->cycle_counter -= cycles;
 	ctx->sh4_sched_next -= slices * SH4_TIMESLICE;
+	perf::onWinceIdle(perf::WiSkip);
+	perf::addIdleSkip((u32)skipped);
 }
 
 static bool pollEnabled()

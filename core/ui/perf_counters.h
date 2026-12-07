@@ -94,6 +94,9 @@ void onRegionProtect();
 void onSqMemoMiss();
 // emulation thread: sh4 cycles skipped by the wait loop skip
 void addIdleSkip(u32 cycles);
+// TEMPORARY diagnostics: WinCE kernel idle loop (idleskip::checkWince) calls, rejects by check, skips
+enum WinceIdle { WiCall, WiRun, WiInt, WiSched, WiBl, WiOem, WiFlag, WiSkip, WiCount };
+void onWinceIdle(WinceIdle kind);
 void addAicaWait(double ms);
 void setAicaCpuNs(u64 ns);
 // render thread, GL renderer: count one GL event
@@ -124,6 +127,8 @@ inline void onMmuWinSyscall() {}
 inline void onRegionProtect() {}
 inline void onSqMemoMiss() {}
 inline void addIdleSkip(u32) {}
+enum WinceIdle { WiCall, WiRun, WiInt, WiSched, WiBl, WiOem, WiFlag, WiSkip, WiCount };
+inline void onWinceIdle(WinceIdle) {}
 inline void glStat(GlStat) {}
 #endif
 }

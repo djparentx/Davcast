@@ -85,6 +85,8 @@ static std::atomic<u32> blockCheckFails { 0 };
 static std::atomic<u32> ocrRewrites { 0 };
 static std::atomic<u32> ccrWrites { 0 };
 static std::atomic<u32> faults[FaultKindCount];
+static std::atomic<u32> winceIdle[WiCount];
+static u32 winceIdleSec[WiCount];
 static std::atomic<u32> mmuWinSyscalls { 0 };
 static std::atomic<u32> regionProtects { 0 };
 static std::atomic<u32> sqMemoMisses { 0 };
@@ -161,7 +163,7 @@ static void writeDiagLog()
 		{
 			diagStart = Clock::now();
 			fprintf(diagLog, "glFinish before swap: %s\n", diagFinishEnabled() ? "ON" : "OFF");
-			fprintf(diagLog, "%7s %6s %6s %8s %8s %6s %7s %6s %7s %8s %8s %7s %7s %8s %8s %6s %5s %7s %7s %6s %6s %5s %5s %5s %5s %5s %5s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %8s %8s %8s %7s %6s %8s %7s %7s %6s %7s %7s %6s %6s %6s %6s %6s %6s %7s %7s %7s %7s %8s %8s %8s %7s %7s %7s %7s %7s %7s %6s %6s %7s %7s %8s %7s %7s\n",
+			fprintf(diagLog, "%7s %6s %6s %8s %8s %6s %7s %6s %7s %8s %8s %7s %7s %8s %8s %6s %5s %7s %7s %6s %6s %5s %5s %5s %5s %5s %5s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %8s %8s %8s %7s %6s %8s %7s %7s %6s %7s %7s %6s %6s %6s %6s %6s %6s %7s %7s %7s %7s %8s %8s %8s %7s %7s %7s %7s %7s %7s %6s %6s %7s %7s %8s %7s %7s %7s %7s %7s %7s %7s %7s %7s %7s\n",
 					"time_s", "fps", "speed%", "frm_avg", "frm_max",
 					"emu%", "emu_ms", "rend%", "rend_ms",
 					"pres_avg", "pres_max", "sync_ms", "finish",
@@ -176,13 +178,14 @@ static void writeDiagLog()
 					"bmv/s", "itr/s", "dtr/s", "sq/s", "lru%", "h4k/s", "h64k/s", "h1m/s", "chain", "miss/s", "wince/s", "ocrs", "ccrw/s", "ocrmap",
 					"smc/s", "vram/s", "fpcb/s", "win/s", "rewr/s", "wsys/s", "prot/s", "sqmiss/s",
 					"disp/s", "reval/s", "rvfail/s", "link/s", "utlb/s", "epoch/s", "asid/s", "ftab", "ifb/s",
-					"pgw/s", "reprot/s", "rpblk/s", "repw/s", "memom/s", "f4in/s");
+					"pgw/s", "reprot/s", "rpblk/s", "repw/s", "memom/s", "f4in/s",
+					"wcall/s", "wrun/s", "wint/s", "wsch/s", "wbl/s", "woem/s", "wflag/s", "wskip/s");
 		}
 	}
 	if (diagLog == nullptr)
 		return;
 	const double t = std::chrono::duration<double>(Clock::now() - diagStart).count();
-	fprintf(diagLog, "%7.1f %6.1f %6.1f %8.2f %8.2f %6.1f %7.2f %6.1f %7.2f %8.2f %8.2f %7.2f %7.2f %8.2f %8.2f %6.2f %5.1f %7.2f %7.2f %6.1f %6.1f %5u %5u %5u %5u %5u %5u %6.1f %6u %6u %6u %6.1f %6.1f %6u %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %8u %8u %8u %7u %6.1f %8u %7u %7u %6.2f %7u %7u %6u %6u %6u %6u %6u %6u %7u %7u %7u %7u %8u %8u %8u %7u %7u %7u %7u %7u %7u %6u %6u %7u %7u %8u %7u %7u\n",
+	fprintf(diagLog, "%7.1f %6.1f %6.1f %8.2f %8.2f %6.1f %7.2f %6.1f %7.2f %8.2f %8.2f %7.2f %7.2f %8.2f %8.2f %6.2f %5.1f %7.2f %7.2f %6.1f %6.1f %5u %5u %5u %5u %5u %5u %6.1f %6u %6u %6u %6.1f %6.1f %6u %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %8u %8u %8u %7u %6.1f %8u %7u %7u %6.2f %7u %7u %6u %6u %6u %6u %6u %6u %7u %7u %7u %7u %8u %8u %8u %7u %7u %7u %7u %7u %7u %6u %6u %7u %7u %8u %7u %7u %7u %7u %7u %7u %7u %7u %7u %7u\n",
 			t, fps, speed, avgFrameTime, maxFrameTime,
 			emuCpuUsage, emuCpuTime, rendCpuUsage, rendCpuTime,
 			presentAvg, presentMax, syncWaitAvg, finishAvg,
@@ -204,7 +207,9 @@ static void writeDiagLog()
 			dynCountersSec[DcLink], dynCountersSec[DcUtlb], dynCountersSec[DcEpoch],
 			dynCountersSec[DcAsid], fullTableSize, dynCountersSec[DcIfb],
 			dynCountersSec[DcPageWrite], dynCountersSec[DcReprot], dynCountersSec[DcReprotBlk], dynCountersSec[DcRewrite],
-			dynCountersSec[DcMemoMiss], dynCountersSec[DcF4Inline]);
+			dynCountersSec[DcMemoMiss], dynCountersSec[DcF4Inline],
+			winceIdleSec[WiCall], winceIdleSec[WiRun], winceIdleSec[WiInt], winceIdleSec[WiSched],
+			winceIdleSec[WiBl], winceIdleSec[WiOem], winceIdleSec[WiFlag], winceIdleSec[WiSkip]);
 	fflush(diagLog);
 }
 
@@ -440,6 +445,8 @@ void onFrame()
 	ccrWritesSec = (u32)(ccrWrites.exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
 	for (int i = 0; i < FaultKindCount; i++)
 		faultsSec[i] = (u32)(faults[i].exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
+	for (int i = 0; i < WiCount; i++)
+		winceIdleSec[i] = (u32)(winceIdle[i].exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
 	mmuWinSyscallsSec = (u32)(mmuWinSyscalls.exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
 	regionProtectsSec = (u32)(regionProtects.exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
 	sqMemoMissesSec = (u32)(sqMemoMisses.exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
@@ -532,6 +539,7 @@ void onBlockCheckFail() { blockCheckFails.fetch_add(1, std::memory_order_relaxed
 void onOcrRewrite() { ocrRewrites.fetch_add(1, std::memory_order_relaxed); }
 void onCcrWrite() { ccrWrites.fetch_add(1, std::memory_order_relaxed); }
 void onFault(FaultKind kind) { faults[kind].fetch_add(1, std::memory_order_relaxed); }
+void onWinceIdle(WinceIdle kind) { winceIdle[kind].fetch_add(1, std::memory_order_relaxed); }
 void onMmuWinSyscall() { mmuWinSyscalls.fetch_add(1, std::memory_order_relaxed); }
 void onRegionProtect() { regionProtects.fetch_add(1, std::memory_order_relaxed); }
 void onSqMemoMiss() { sqMemoMisses.fetch_add(1, std::memory_order_relaxed); }
