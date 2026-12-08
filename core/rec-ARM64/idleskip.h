@@ -79,6 +79,30 @@ struct PollLoop
 	u32 values[16];
 };
 
+// Spin loop (DAVCAST_SPINSKIP=1, off by default): a block that branches back to itself or to a block at most 1 KB
+// before it is a loop back-edge. When the back-edge block is entered twice within SPIN_MAX_PASS cycles with exactly
+// the same sh4 registers, the loop is spinning: the time up to the next scheduler event is skipped, as checkWince()
+// does. The loop keeps running afterwards: only time is skipped, no guest state is changed. Works with and without
+// the mmu, for loops that cross calls (the WinCE DirectDraw flip status poll). A back-edge that never repeats its
+// state in SPIN_DISABLE_CHECKS visits is disabled.
+struct SpinState
+{
+	u32 r[16];
+	float fr[16];
+	u32 pr, gbr, fpul, macl, mach, sr, fpscr;
+};
+
+struct SpinLoop
+{
+	u32 enabled;		// read by the generated code: keep first
+	u32 vaddr;
+	u32 checks;
+	u32 hits;
+	bool valid;
+	u64 time;			// sh4 cycle time of the previous visit
+	SpinState state;
+};
+
 #ifndef LIBRETRO
 // Called by the dynarec before compiling a block. Returns the descriptor to pass to check() if the block is a wait loop head.
 IdleLoop *match(const RuntimeBlockInfo *block);
@@ -98,6 +122,12 @@ void checkWince(Sh4Context *ctx);
 PollLoop *matchPoll(const RuntimeBlockInfo *block);
 // Called by the generated code at the start of the loop head, after the block cycles have been subtracted
 void checkPoll(PollLoop *loop, Sh4Context *ctx);
+// Called by the dynarec before compiling each block (with and without mmu). Returns the descriptor to pass to
+// checkSpin() if the block is an enabled loop back-edge and DAVCAST_SPINSKIP=1.
+SpinLoop *matchSpin(const RuntimeBlockInfo *block);
+// Called by the generated code at the start of the back-edge block, after the block cycles have been subtracted,
+// only while loop->enabled != 0
+void checkSpin(SpinLoop *loop, Sh4Context *ctx);
 #else
 inline IdleLoop *match(const RuntimeBlockInfo *) { return nullptr; }
 inline void check(IdleLoop *, Sh4Context *) {}
@@ -105,6 +135,8 @@ inline bool matchWince(const RuntimeBlockInfo *) { return false; }
 inline void checkWince(Sh4Context *) {}
 inline PollLoop *matchPoll(const RuntimeBlockInfo *) { return nullptr; }
 inline void checkPoll(PollLoop *, Sh4Context *) {}
+inline SpinLoop *matchSpin(const RuntimeBlockInfo *) { return nullptr; }
+inline void checkSpin(SpinLoop *, Sh4Context *) {}
 #endif
 
 }

@@ -522,5 +522,99 @@ void checkPoll(PollLoop *loop, Sh4Context *ctx)
 	perf::addIdleSkip((u32)skipped);
 }
 
+// DavCast: spin loop skip (see idleskip.h)
+static constexpr u32 SPIN_MAX_BACK = 1024;			// bytes between the back-edge block and the loop start
+static constexpr u64 SPIN_MAX_PASS = 8192;			// sh4 cycles between two visits of the same pass
+static constexpr u32 SPIN_DISABLE_CHECKS = 256;	// visits without a repeated state before giving up
+
+static bool spinEnabled()
+{
+	static const bool value = [] {
+		const char *env = getenv("DAVCAST_SPINSKIP");
+		return env != nullptr && env[0] == '1';
+	}();
+	return value;
+}
+
+static std::unordered_map<u32, SpinLoop *> spinLoops;
+
+SpinLoop *matchSpin(const RuntimeBlockInfo *block)
+{
+	if (!config::DynarecIdleSkip || !spinEnabled())
+		return nullptr;
+	const u32 pc = block->vaddr;
+	auto isBack = [pc](u32 target) {
+		return target != 0xFFFFFFFF && target <= pc && pc - target <= SPIN_MAX_BACK;
+	};
+	if (!isBack(block->BranchBlock) && !isBack(block->NextBlock))
+		return nullptr;
+	SpinLoop *&loop = spinLoops[pc];
+	if (loop == nullptr)
+	{
+		loop = new SpinLoop();
+		loop->enabled = 1;
+		loop->vaddr = pc;
+		perf::onSpin(perf::SpHead);
+	}
+	return loop->enabled != 0 ? loop : nullptr;
+}
+
+static void spinCapture(const Sh4Context *ctx, SpinState& s)
+{
+	memcpy(s.r, ctx->r, sizeof(s.r));
+	memcpy(s.fr, ctx->fr, sizeof(s.fr));
+	s.pr = ctx->pr;
+	s.gbr = ctx->gbr;
+	s.fpul = ctx->fpul;
+	s.macl = ctx->mac.l;
+	s.mach = ctx->mac.h;
+	s.sr = ctx->sr.getFull();
+	s.fpscr = ctx->fpscr.full;
+}
+
+void checkSpin(SpinLoop *loop, Sh4Context *ctx)
+{
+	perf::onSpin(perf::SpCheck);
+	if (!ctx->CpuRunning)
+	{
+		loop->valid = false;
+		return;
+	}
+	// sh4 cycle time now: start of this timeslice plus the cycles already used in it
+	const u64 now = sh4_sched_now64() + (u64)(s64)(SH4_TIMESLICE - ctx->cycle_counter);
+	SpinState state;
+	spinCapture(ctx, state);
+	const bool same = loop->valid && now - loop->time <= SPIN_MAX_PASS
+			&& memcmp(&state, &loop->state, sizeof(state)) == 0;
+	loop->valid = true;
+	loop->time = now;
+	loop->state = state;
+	if (!same)
+	{
+		if (loop->hits == 0 && ++loop->checks >= SPIN_DISABLE_CHECKS)
+		{
+			loop->enabled = 0;
+			perf::onSpin(perf::SpDisable);
+		}
+		return;
+	}
+	loop->hits++;
+	perf::onSpin(perf::SpHit);
+	if (ctx->interrupt_pend != 0 || ctx->sh4_sched_next <= 0)
+		return;
+	// Skip the rest of this timeslice and the whole ones before the next scheduler event, as checkWince() does
+	const int cycles = ctx->cycle_counter > 0 ? ctx->cycle_counter : 0;
+	const int slices = ctx->sh4_sched_next / SH4_TIMESLICE;
+	const s64 skipped = (s64)cycles + (s64)slices * SH4_TIMESLICE;
+	if (skipped <= 0)
+		return;
+	ctx->cycle_counter -= cycles;
+	ctx->sh4_sched_next -= slices * SH4_TIMESLICE;
+	// the time jumped: the next visit starts a new comparison
+	loop->valid = false;
+	perf::onSpin(perf::SpSkip);
+	perf::addIdleSkip((u32)skipped);
+}
+
 }
 #endif

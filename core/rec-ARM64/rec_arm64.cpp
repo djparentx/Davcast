@@ -501,6 +501,18 @@ public:
 			Mov(x0, x28);
 			GenCallRuntime(idleskip::checkWince);
 		}
+		// DavCast: spin loop skip (DAVCAST_SPINSKIP=1), loop back-edge blocks, with and without mmu.
+		// The call is skipped once the loop has been disabled.
+		if (idleskip::SpinLoop *spin = idleskip::matchSpin(block))
+		{
+			Label spinDone;
+			Mov(x0, reinterpret_cast<uintptr_t>(spin));
+			Ldr(w1, MemOperand(x0, offsetof(idleskip::SpinLoop, enabled)));
+			Cbz(w1, &spinDone);
+			Mov(x1, x28);
+			GenCallRuntime(idleskip::checkSpin);
+			Bind(&spinDone);
+		}
 
 		for (size_t i = 0; i < block->oplist.size(); i++)
 		{

@@ -97,6 +97,9 @@ void addIdleSkip(u32 cycles);
 // TEMPORARY diagnostics: WinCE kernel idle loop (idleskip::checkWince) calls, rejects by check, skips
 enum WinceIdle { WiCall, WiRun, WiInt, WiSched, WiBl, WiOem, WiFlag, WiSkip, WiCount };
 void onWinceIdle(WinceIdle kind);
+// TEMPORARY diagnostics: spin loop skip (idleskip::checkSpin). SpHead and SpDisable are logged as totals.
+enum SpinStat { SpHead, SpCheck, SpHit, SpSkip, SpDisable, SpCount };
+void onSpin(SpinStat kind);
 void addAicaWait(double ms);
 void setAicaCpuNs(u64 ns);
 // render thread, GL renderer: count one GL event
@@ -129,6 +132,8 @@ inline void onSqMemoMiss() {}
 inline void addIdleSkip(u32) {}
 enum WinceIdle { WiCall, WiRun, WiInt, WiSched, WiBl, WiOem, WiFlag, WiSkip, WiCount };
 inline void onWinceIdle(WinceIdle) {}
+enum SpinStat { SpHead, SpCheck, SpHit, SpSkip, SpDisable, SpCount };
+inline void onSpin(SpinStat) {}
 inline void glStat(GlStat) {}
 #endif
 }
