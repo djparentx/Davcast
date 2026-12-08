@@ -27,6 +27,10 @@
 #include "ui/perf_counters.h"
 #include <cstdlib>
 #include <unordered_map>
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <vector>
 
 namespace idleskip
 {
@@ -538,6 +542,47 @@ static bool spinEnabled()
 
 static std::unordered_map<u32, SpinLoop *> spinLoops;
 
+// TEMPORARY diagnostics: every 5 s, the 24 back-edges that skipped the most cycles in the interval
+static constexpr const char *SPIN_LOG_PATH = "/opt/davcast/davcast_spin.log";
+
+static void spinDump()
+{
+	static FILE *file = fopen(SPIN_LOG_PATH, "w");
+	static const auto start = std::chrono::steady_clock::now();
+	static auto last = start;
+	static u32 calls;
+	if (file == nullptr || ++calls % 4096 != 0)
+		return;
+	const auto now = std::chrono::steady_clock::now();
+	if (now - last < std::chrono::seconds(5))
+		return;
+	last = now;
+	std::vector<SpinLoop *> loops;
+	for (auto& it : spinLoops)
+		if (it.second->iVisits != 0)
+			loops.push_back(it.second);
+	std::sort(loops.begin(), loops.end(), [](const SpinLoop *a, const SpinLoop *b) {
+		return a->iSkipped != b->iSkipped ? a->iSkipped > b->iSkipped : a->iHits > b->iHits;
+	});
+	const double t = std::chrono::duration<double>(now - start).count();
+	fprintf(file, "%7s %4s %8s %3s %9s %9s %9s %12s %9s\n",
+			"time_s", "rank", "addr", "on", "visits", "hits", "skips", "skipped_cyc", "avg_pass");
+	for (size_t i = 0; i < loops.size() && i < 24; i++)
+	{
+		const SpinLoop *l = loops[i];
+		fprintf(file, "%7.1f %4u %08x %3u %9u %9u %9u %12llu %9llu\n", t, (unsigned)i + 1, l->vaddr, l->enabled,
+				l->iVisits, l->iHits, l->iSkips, (unsigned long long)l->iSkipped,
+				(unsigned long long)(l->iHits != 0 ? l->iPass / l->iHits : 0));
+	}
+	fflush(file);
+	for (auto& it : spinLoops)
+	{
+		SpinLoop *l = it.second;
+		l->iVisits = l->iHits = l->iSkips = 0;
+		l->iSkipped = l->iPass = 0;
+	}
+}
+
 SpinLoop *matchSpin(const RuntimeBlockInfo *block)
 {
 	if (!config::DynarecIdleSkip || !spinEnabled())
@@ -575,6 +620,8 @@ static void spinCapture(const Sh4Context *ctx, SpinState& s)
 void checkSpin(SpinLoop *loop, Sh4Context *ctx)
 {
 	perf::onSpin(perf::SpCheck);
+	spinDump();
+	loop->iVisits++;
 	if (!ctx->CpuRunning)
 	{
 		loop->valid = false;
@@ -586,6 +633,7 @@ void checkSpin(SpinLoop *loop, Sh4Context *ctx)
 	spinCapture(ctx, state);
 	const bool same = loop->valid && now - loop->time <= SPIN_MAX_PASS
 			&& memcmp(&state, &loop->state, sizeof(state)) == 0;
+	const u64 pass = now - loop->time;
 	loop->valid = true;
 	loop->time = now;
 	loop->state = state;
@@ -599,6 +647,8 @@ void checkSpin(SpinLoop *loop, Sh4Context *ctx)
 		return;
 	}
 	loop->hits++;
+	loop->iHits++;
+	loop->iPass += pass;
 	perf::onSpin(perf::SpHit);
 	if (ctx->interrupt_pend != 0 || ctx->sh4_sched_next <= 0)
 		return;
@@ -612,6 +662,8 @@ void checkSpin(SpinLoop *loop, Sh4Context *ctx)
 	ctx->sh4_sched_next -= slices * SH4_TIMESLICE;
 	// the time jumped: the next visit starts a new comparison
 	loop->valid = false;
+	loop->iSkips++;
+	loop->iSkipped += (u64)skipped;
 	perf::onSpin(perf::SpSkip);
 	perf::addIdleSkip((u32)skipped);
 }

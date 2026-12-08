@@ -90,6 +90,9 @@ static u32 winceIdleSec[WiCount];
 static std::atomic<u32> spinStats[SpCount];
 static u32 spinStatsSec[SpCount];
 static u32 spinHeads;		// totals
+static std::atomic<u32> aqSum, aqCount, aqWaits;
+static float aqInFlight;
+static u32 aqWaitsSec;
 static u32 spinDisabled;
 static std::atomic<u32> mmuWinSyscalls { 0 };
 static std::atomic<u32> regionProtects { 0 };
@@ -167,7 +170,7 @@ static void writeDiagLog()
 		{
 			diagStart = Clock::now();
 			fprintf(diagLog, "glFinish before swap: %s\n", diagFinishEnabled() ? "ON" : "OFF");
-			fprintf(diagLog, "%7s %6s %6s %8s %8s %6s %7s %6s %7s %8s %8s %7s %7s %8s %8s %6s %5s %7s %7s %6s %6s %5s %5s %5s %5s %5s %5s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %8s %8s %8s %7s %6s %8s %7s %7s %6s %7s %7s %6s %6s %6s %6s %6s %6s %7s %7s %7s %7s %8s %8s %8s %7s %7s %7s %7s %7s %7s %6s %6s %7s %7s %8s %7s %7s %7s %7s %7s %7s %7s %7s %7s %7s %6s %5s %7s %7s %7s\n",
+			fprintf(diagLog, "%7s %6s %6s %8s %8s %6s %7s %6s %7s %8s %8s %7s %7s %8s %8s %6s %5s %7s %7s %6s %6s %5s %5s %5s %5s %5s %5s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %8s %8s %8s %7s %6s %8s %7s %7s %6s %7s %7s %6s %6s %6s %6s %6s %6s %7s %7s %7s %7s %8s %8s %8s %7s %7s %7s %7s %7s %7s %6s %6s %7s %7s %8s %7s %7s %7s %7s %7s %7s %7s %7s %7s %7s %6s %5s %7s %7s %7s %5s %6s\n",
 					"time_s", "fps", "speed%", "frm_avg", "frm_max",
 					"emu%", "emu_ms", "rend%", "rend_ms",
 					"pres_avg", "pres_max", "sync_ms", "finish",
@@ -184,13 +187,13 @@ static void writeDiagLog()
 					"disp/s", "reval/s", "rvfail/s", "link/s", "utlb/s", "epoch/s", "asid/s", "ftab", "ifb/s",
 					"pgw/s", "reprot/s", "rpblk/s", "repw/s", "memom/s", "f4in/s",
 					"wcall/s", "wrun/s", "wint/s", "wsch/s", "wbl/s", "woem/s", "wflag/s", "wskip/s",
-					"sphead", "spdis", "spchk/s", "sphit/s", "spskp/s");
+					"sphead", "spdis", "spchk/s", "sphit/s", "spskp/s", "aqin", "aqw/s");
 		}
 	}
 	if (diagLog == nullptr)
 		return;
 	const double t = std::chrono::duration<double>(Clock::now() - diagStart).count();
-	fprintf(diagLog, "%7.1f %6.1f %6.1f %8.2f %8.2f %6.1f %7.2f %6.1f %7.2f %8.2f %8.2f %7.2f %7.2f %8.2f %8.2f %6.2f %5.1f %7.2f %7.2f %6.1f %6.1f %5u %5u %5u %5u %5u %5u %6.1f %6u %6u %6u %6.1f %6.1f %6u %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %8u %8u %8u %7u %6.1f %8u %7u %7u %6.2f %7u %7u %6u %6u %6u %6u %6u %6u %7u %7u %7u %7u %8u %8u %8u %7u %7u %7u %7u %7u %7u %6u %6u %7u %7u %8u %7u %7u %7u %7u %7u %7u %7u %7u %7u %7u %6u %5u %7u %7u %7u\n",
+	fprintf(diagLog, "%7.1f %6.1f %6.1f %8.2f %8.2f %6.1f %7.2f %6.1f %7.2f %8.2f %8.2f %7.2f %7.2f %8.2f %8.2f %6.2f %5.1f %7.2f %7.2f %6.1f %6.1f %5u %5u %5u %5u %5u %5u %6.1f %6u %6u %6u %6.1f %6.1f %6u %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %8u %8u %8u %7u %6.1f %8u %7u %7u %6.2f %7u %7u %6u %6u %6u %6u %6u %6u %7u %7u %7u %7u %8u %8u %8u %7u %7u %7u %7u %7u %7u %6u %6u %7u %7u %8u %7u %7u %7u %7u %7u %7u %7u %7u %7u %7u %6u %5u %7u %7u %7u %5.2f %6u\n",
 			t, fps, speed, avgFrameTime, maxFrameTime,
 			emuCpuUsage, emuCpuTime, rendCpuUsage, rendCpuTime,
 			presentAvg, presentMax, syncWaitAvg, finishAvg,
@@ -215,7 +218,8 @@ static void writeDiagLog()
 			dynCountersSec[DcMemoMiss], dynCountersSec[DcF4Inline],
 			winceIdleSec[WiCall], winceIdleSec[WiRun], winceIdleSec[WiInt], winceIdleSec[WiSched],
 			winceIdleSec[WiBl], winceIdleSec[WiOem], winceIdleSec[WiFlag], winceIdleSec[WiSkip],
-			spinHeads, spinDisabled, spinStatsSec[SpCheck], spinStatsSec[SpHit], spinStatsSec[SpSkip]);
+			spinHeads, spinDisabled, spinStatsSec[SpCheck], spinStatsSec[SpHit], spinStatsSec[SpSkip],
+			aqInFlight, aqWaitsSec);
 	fflush(diagLog);
 }
 
@@ -455,6 +459,12 @@ void onFrame()
 		winceIdleSec[i] = (u32)(winceIdle[i].exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
 	spinHeads += spinStats[SpHead].exchange(0, std::memory_order_relaxed);
 	spinDisabled += spinStats[SpDisable].exchange(0, std::memory_order_relaxed);
+	{
+		const u32 n = aqCount.exchange(0, std::memory_order_relaxed);
+		const u32 sum = aqSum.exchange(0, std::memory_order_relaxed);
+		aqInFlight = n != 0 ? (float)sum / n : 0.f;
+		aqWaitsSec = (u32)(aqWaits.exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
+	}
 	for (int i : { SpCheck, SpHit, SpSkip })
 		spinStatsSec[i] = (u32)(spinStats[i].exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
 	mmuWinSyscallsSec = (u32)(mmuWinSyscalls.exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
@@ -551,6 +561,11 @@ void onCcrWrite() { ccrWrites.fetch_add(1, std::memory_order_relaxed); }
 void onFault(FaultKind kind) { faults[kind].fetch_add(1, std::memory_order_relaxed); }
 void onWinceIdle(WinceIdle kind) { winceIdle[kind].fetch_add(1, std::memory_order_relaxed); }
 void onSpin(SpinStat kind) { spinStats[kind].fetch_add(1, std::memory_order_relaxed); }
+void onAicaQueue(u32 inFlight) {
+	aqSum.fetch_add(inFlight, std::memory_order_relaxed);
+	aqCount.fetch_add(1, std::memory_order_relaxed);
+}
+void onAicaQueueWait() { aqWaits.fetch_add(1, std::memory_order_relaxed); }
 void onMmuWinSyscall() { mmuWinSyscalls.fetch_add(1, std::memory_order_relaxed); }
 void onRegionProtect() { regionProtects.fetch_add(1, std::memory_order_relaxed); }
 void onSqMemoMiss() { sqMemoMisses.fetch_add(1, std::memory_order_relaxed); }

@@ -101,6 +101,12 @@ struct SpinLoop
 	bool valid;
 	u64 time;			// sh4 cycle time of the previous visit
 	SpinState state;
+	// TEMPORARY diagnostics, per /opt/davcast/davcast_spin.log interval
+	u32 iVisits;
+	u32 iHits;
+	u32 iSkips;
+	u64 iSkipped;		// cycles skipped
+	u64 iPass;			// sum of the pass lengths of the repeats, in cycles
 };
 
 #ifndef LIBRETRO

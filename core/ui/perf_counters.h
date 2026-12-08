@@ -100,6 +100,9 @@ void onWinceIdle(WinceIdle kind);
 // TEMPORARY diagnostics: spin loop skip (idleskip::checkSpin). SpHead and SpDisable are logged as totals.
 enum SpinStat { SpHead, SpCheck, SpHit, SpSkip, SpDisable, SpCount };
 void onSpin(SpinStat kind);
+// TEMPORARY diagnostics: AICA batch queue (DAVCAST_AICAQ): batches in flight at each AICA event, waits for room
+void onAicaQueue(u32 inFlight);
+void onAicaQueueWait();
 void addAicaWait(double ms);
 void setAicaCpuNs(u64 ns);
 // render thread, GL renderer: count one GL event
@@ -134,6 +137,8 @@ enum WinceIdle { WiCall, WiRun, WiInt, WiSched, WiBl, WiOem, WiFlag, WiSkip, WiC
 inline void onWinceIdle(WinceIdle) {}
 enum SpinStat { SpHead, SpCheck, SpHit, SpSkip, SpDisable, SpCount };
 inline void onSpin(SpinStat) {}
+inline void onAicaQueue(u32) {}
+inline void onAicaQueueWait() {}
 inline void glStat(GlStat) {}
 #endif
 }

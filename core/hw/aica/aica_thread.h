@@ -35,7 +35,13 @@ bool onAicaThread();
 // Waits until the AICA thread is idle, then applies deferred SPU interrupt changes.
 // No-op on the AICA thread.
 void sync();
-// Starts a batch of samples on the AICA thread. Must be called after sync().
+// Maximum number of batches in flight (DAVCAST_AICAQ, default 1)
+u32 queueDepth();
+// Called by the AICA scheduler event before kick(). With DAVCAST_AICAQ=1 (default) it is sync().
+// Otherwise it waits only until fewer than DAVCAST_AICAQ batches are in flight, and does a full sync()
+// when the SPU interrupt state must be applied.
+void syncForUpdate();
+// Queues a batch of samples on the AICA thread. Must be called after sync() or syncForUpdate().
 void kick(u32 samples);
 // Waits for the AICA thread and terminates it
 void stop();
