@@ -29,6 +29,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
 #include <string>
 #include <unistd.h>
 #ifndef _WIN32
@@ -93,6 +94,12 @@ static u32 spinHeads;		// totals
 static std::atomic<u32> aqSum, aqCount, aqWaits;
 static float aqInFlight;
 static u32 aqWaitsSec;
+static std::atomic<u64> audioPushed;
+static std::atomic<u32> audioQueued, audioUnderruns;
+static u32 audioQueuedPrev, audioConsumedSec, audioUnderrunsSec, audioQueuedNow;
+static std::mutex audioInfoMutex;
+static std::string audioInfo;
+static bool audioInfoLogged;
 static u32 spinDisabled;
 static std::atomic<u32> mmuWinSyscalls { 0 };
 static std::atomic<u32> regionProtects { 0 };
@@ -170,7 +177,7 @@ static void writeDiagLog()
 		{
 			diagStart = Clock::now();
 			fprintf(diagLog, "glFinish before swap: %s\n", diagFinishEnabled() ? "ON" : "OFF");
-			fprintf(diagLog, "%7s %6s %6s %8s %8s %6s %7s %6s %7s %8s %8s %7s %7s %8s %8s %6s %5s %7s %7s %6s %6s %5s %5s %5s %5s %5s %5s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %8s %8s %8s %7s %6s %8s %7s %7s %6s %7s %7s %6s %6s %6s %6s %6s %6s %7s %7s %7s %7s %8s %8s %8s %7s %7s %7s %7s %7s %7s %6s %6s %7s %7s %8s %7s %7s %7s %7s %7s %7s %7s %7s %7s %7s %6s %5s %7s %7s %7s %5s %6s\n",
+			fprintf(diagLog, "%7s %6s %6s %8s %8s %6s %7s %6s %7s %8s %8s %7s %7s %8s %8s %6s %5s %7s %7s %6s %6s %5s %5s %5s %5s %5s %5s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %6s %8s %8s %8s %7s %6s %8s %7s %7s %6s %7s %7s %6s %6s %6s %6s %6s %6s %7s %7s %7s %7s %8s %8s %8s %7s %7s %7s %7s %7s %7s %6s %6s %7s %7s %8s %7s %7s %7s %7s %7s %7s %7s %7s %7s %7s %6s %5s %7s %7s %7s %5s %6s %7s %6s %6s\n",
 					"time_s", "fps", "speed%", "frm_avg", "frm_max",
 					"emu%", "emu_ms", "rend%", "rend_ms",
 					"pres_avg", "pres_max", "sync_ms", "finish",
@@ -187,13 +194,21 @@ static void writeDiagLog()
 					"disp/s", "reval/s", "rvfail/s", "link/s", "utlb/s", "epoch/s", "asid/s", "ftab", "ifb/s",
 					"pgw/s", "reprot/s", "rpblk/s", "repw/s", "memom/s", "f4in/s",
 					"wcall/s", "wrun/s", "wint/s", "wsch/s", "wbl/s", "woem/s", "wflag/s", "wskip/s",
-					"sphead", "spdis", "spchk/s", "sphit/s", "spskp/s", "aqin", "aqw/s");
+					"sphead", "spdis", "spchk/s", "sphit/s", "spskp/s", "aqin", "aqw/s", "aplay/s", "aqueue", "aund/s");
 		}
 	}
 	if (diagLog == nullptr)
 		return;
+	{
+		std::lock_guard<std::mutex> lock(audioInfoMutex);
+		if (!audioInfoLogged && !audioInfo.empty())
+		{
+			fprintf(diagLog, "%s\n", audioInfo.c_str());
+			audioInfoLogged = true;
+		}
+	}
 	const double t = std::chrono::duration<double>(Clock::now() - diagStart).count();
-	fprintf(diagLog, "%7.1f %6.1f %6.1f %8.2f %8.2f %6.1f %7.2f %6.1f %7.2f %8.2f %8.2f %7.2f %7.2f %8.2f %8.2f %6.2f %5.1f %7.2f %7.2f %6.1f %6.1f %5u %5u %5u %5u %5u %5u %6.1f %6u %6u %6u %6.1f %6.1f %6u %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %8u %8u %8u %7u %6.1f %8u %7u %7u %6.2f %7u %7u %6u %6u %6u %6u %6u %6u %7u %7u %7u %7u %8u %8u %8u %7u %7u %7u %7u %7u %7u %6u %6u %7u %7u %8u %7u %7u %7u %7u %7u %7u %7u %7u %7u %7u %6u %5u %7u %7u %7u %5.2f %6u\n",
+	fprintf(diagLog, "%7.1f %6.1f %6.1f %8.2f %8.2f %6.1f %7.2f %6.1f %7.2f %8.2f %8.2f %7.2f %7.2f %8.2f %8.2f %6.2f %5.1f %7.2f %7.2f %6.1f %6.1f %5u %5u %5u %5u %5u %5u %6.1f %6u %6u %6u %6.1f %6.1f %6u %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %6.0f %8u %8u %8u %7u %6.1f %8u %7u %7u %6.2f %7u %7u %6u %6u %6u %6u %6u %6u %7u %7u %7u %7u %8u %8u %8u %7u %7u %7u %7u %7u %7u %6u %6u %7u %7u %8u %7u %7u %7u %7u %7u %7u %7u %7u %7u %7u %6u %5u %7u %7u %7u %5.2f %6u %7u %6u %6u\n",
 			t, fps, speed, avgFrameTime, maxFrameTime,
 			emuCpuUsage, emuCpuTime, rendCpuUsage, rendCpuTime,
 			presentAvg, presentMax, syncWaitAvg, finishAvg,
@@ -219,7 +234,7 @@ static void writeDiagLog()
 			winceIdleSec[WiCall], winceIdleSec[WiRun], winceIdleSec[WiInt], winceIdleSec[WiSched],
 			winceIdleSec[WiBl], winceIdleSec[WiOem], winceIdleSec[WiFlag], winceIdleSec[WiSkip],
 			spinHeads, spinDisabled, spinStatsSec[SpCheck], spinStatsSec[SpHit], spinStatsSec[SpSkip],
-			aqInFlight, aqWaitsSec);
+			aqInFlight, aqWaitsSec, audioConsumedSec, audioQueuedNow, audioUnderrunsSec);
 	fflush(diagLog);
 }
 
@@ -465,6 +480,15 @@ void onFrame()
 		aqInFlight = n != 0 ? (float)sum / n : 0.f;
 		aqWaitsSec = (u32)(aqWaits.exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
 	}
+	{
+		// samples played by the device in the interval = samples pushed - growth of the backend queue
+		const s64 pushed = (s64)audioPushed.exchange(0, std::memory_order_relaxed);
+		audioQueuedNow = audioQueued.load(std::memory_order_relaxed);
+		const s64 consumed = pushed - ((s64)audioQueuedNow - (s64)audioQueuedPrev);
+		audioQueuedPrev = audioQueuedNow;
+		audioConsumedSec = consumed > 0 ? (u32)(consumed / intervalSec + 0.5) : 0;
+		audioUnderrunsSec = (u32)(audioUnderruns.exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
+	}
 	for (int i : { SpCheck, SpHit, SpSkip })
 		spinStatsSec[i] = (u32)(spinStats[i].exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
 	mmuWinSyscallsSec = (u32)(mmuWinSyscalls.exchange(0, std::memory_order_relaxed) / intervalSec + 0.5);
@@ -566,6 +590,16 @@ void onAicaQueue(u32 inFlight) {
 	aqCount.fetch_add(1, std::memory_order_relaxed);
 }
 void onAicaQueueWait() { aqWaits.fetch_add(1, std::memory_order_relaxed); }
+void onAudioPush(u32 samples, u32 queued) {
+	audioPushed.fetch_add(samples, std::memory_order_relaxed);
+	audioQueued.store(queued, std::memory_order_relaxed);
+}
+void onAudioUnderrun() { audioUnderruns.fetch_add(1, std::memory_order_relaxed); }
+void setAudioInfo(const char *backend, u32 rate, u32 bufferSize) {
+	std::lock_guard<std::mutex> lock(audioInfoMutex);
+	audioInfo = std::string("# audio backend ") + backend + " rate " + std::to_string(rate) + " buffer " + std::to_string(bufferSize);
+	audioInfoLogged = false;
+}
 void onMmuWinSyscall() { mmuWinSyscalls.fetch_add(1, std::memory_order_relaxed); }
 void onRegionProtect() { regionProtects.fetch_add(1, std::memory_order_relaxed); }
 void onSqMemoMiss() { sqMemoMisses.fetch_add(1, std::memory_order_relaxed); }

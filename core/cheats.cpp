@@ -441,8 +441,43 @@ void CheatManager::loadCheatFile(const std::string& filename)
 #endif
 }
 
+// DavCast: TEMPORARY test switch DAVCAST_POKE=addr=value,... writes bytes to main RAM at every vblank.
+// addr: hex, main RAM physical (0C000000-0CFFFFFF) or offset; value: hex or decimal (0x..).
+static std::vector<std::pair<u32, u8>> parsePokes()
+{
+	std::vector<std::pair<u32, u8>> pokes;
+	const char *env = getenv("DAVCAST_POKE");
+	while (env != nullptr && *env != 0)
+	{
+		char *end;
+		const u32 addr = (u32)strtoul(env, &end, 16);
+		if (end == env || *end != '=')
+			break;
+		env = end + 1;
+		const u32 value = (u32)strtoul(env, &end, 0);
+		if (end == env)
+			break;
+		pokes.emplace_back(addr & 0x00FFFFFF, (u8)value);
+		env = *end == ',' ? end + 1 : end;
+	}
+	return pokes;
+}
+
+static void pokeCallback(Event event, void *param)
+{
+	static const std::vector<std::pair<u32, u8>> pokes = parsePokes();
+	for (const auto& poke : pokes)
+		WriteMem8_nommu(0x8C000000 + poke.first, poke.second);
+}
+
 void CheatManager::reset(const std::string& gameId)
 {
+	static bool pokeListening;
+	if (!pokeListening && !parsePokes().empty())
+	{
+		EventManager::listen(Event::VBlank, pokeCallback, nullptr);
+		pokeListening = true;
+	}
 	widescreen_cheat = nullptr;
 	if (this->gameId != gameId)
 	{

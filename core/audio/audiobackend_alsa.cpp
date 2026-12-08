@@ -3,6 +3,7 @@
 #include <alsa/asoundlib.h>
 #include "cfg/cfg.h"
 #include "cfg/option.h"
+#include "ui/perf_counters.h"
 
 class AlsaAudioBackend : public AudioBackend
 {
@@ -146,6 +147,12 @@ public:
 			return false;
 		}
 		INFO_LOG(AUDIO, "ALSA: buffer size set to %ld", buffer_size);
+		{
+			unsigned int rate = 0;
+			int dir = 0;
+			snd_pcm_hw_params_get_rate(params, &rate, &dir);
+			perf::setAudioInfo("alsa", rate, (u32)buffer_size);
+		}
 
 		/* Write the parameters to the driver */
 		rc = snd_pcm_hw_params(handle, params);
@@ -265,6 +272,7 @@ public:
 			snd_pcm_recover(handle, rc, 1);
 			if (rc == -EPIPE)
 			{
+				perf::onAudioUnderrun();
 				// EPIPE means underrun
 				// Write some silence then our samples
 				const size_t silence_size = buffer_size - samples;
@@ -274,6 +282,10 @@ public:
 				snd_pcm_writei(handle, frame, samples);
 			}
 		}
+		snd_pcm_sframes_t delay = 0;
+		if (snd_pcm_delay(handle, &delay) < 0 || delay < 0)
+			delay = 0;
+		perf::onAudioPush(rc > 0 ? (u32)rc : samples, (u32)delay);
 		return 1;
 	}
 

@@ -4,6 +4,7 @@
 #include "audiostream.h"
 #include "cfg/option.h"
 #include "stdclass.h"
+#include "ui/perf_counters.h"
 
 #include <algorithm>
 #include <atomic>
@@ -37,6 +38,7 @@ class SDLAudioBackend : AudioBackend
 		if (backend->sample_count < islen)
 		{
 			// No data, just output a bit of silence for the underrun
+			perf::onAudioUnderrun();
 			memset(stream, 0, len);
 			backend->stream_mutex.unlock();
 			backend->read_wait.Set();
@@ -120,6 +122,8 @@ public:
 			}
 		}
 
+		if (audiodev != 0)
+			perf::setAudioInfo("sdl2", needs_resampling ? 48000 : 44100, sample_buffer_size);
 		return audiodev != 0;
 	}
 
@@ -144,6 +148,7 @@ public:
 		unsigned tocopy = samples < free_samples ? samples : free_samples;
 		memcpy(&sample_buffer[sample_count], frame, tocopy * sizeof(uint32_t));
 		sample_count += tocopy;
+		perf::onAudioPush(tocopy, sample_count);
 		stream_mutex.unlock();
 
 		return 1;

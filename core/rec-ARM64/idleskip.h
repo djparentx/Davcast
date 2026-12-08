@@ -85,6 +85,12 @@ struct PollLoop
 // does. The loop keeps running afterwards: only time is skipped, no guest state is changed. Works with and without
 // the mmu, for loops that cross calls (the WinCE DirectDraw flip status poll). A back-edge that never repeats its
 // state in SPIN_DISABLE_CHECKS visits is disabled.
+// TEMPORARY test switches:
+//   DAVCAST_SPINONLY=addr,...	only these back-edges (hex sh4 addresses)
+//   DAVCAST_SPINDENY=addr,...	never these back-edges
+//   DAVCAST_SPINPASS=N		longest pass in sh4 cycles (default 8192)
+//   DAVCAST_SPINREPS=N		repeated passes in a row needed before skipping (default 1)
+//   DAVCAST_SPINCAP=N		skip at most N sh4 cycles at a time (default 0: up to the next scheduler event)
 struct SpinState
 {
 	u32 r[16];
@@ -99,6 +105,7 @@ struct SpinLoop
 	u32 checks;
 	u32 hits;
 	bool valid;
+	u32 streak;			// consecutive repeated passes (DAVCAST_SPINREPS)
 	u64 time;			// sh4 cycle time of the previous visit
 	SpinState state;
 	// TEMPORARY diagnostics, per /opt/davcast/davcast_spin.log interval
