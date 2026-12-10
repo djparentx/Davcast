@@ -3,14 +3,40 @@
 #include <alsa/asoundlib.h>
 #include "cfg/cfg.h"
 #include "cfg/option.h"
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <cstring>
+#include <mutex>
+#include <thread>
+#include <vector>
+#include <soundtouch/SoundTouch.h>
 
 class AlsaAudioBackend : public AudioBackend
 {
 	snd_pcm_t *handle = nullptr;
-	bool pcm_blocking = true;
 	snd_pcm_uframes_t buffer_size = 0;
 	snd_pcm_uframes_t period_size = 0;
 	snd_pcm_t *handle_record = nullptr;
+
+	// Output FIFO between the emulation thread (push) and the ALSA writer thread
+	std::vector<u32> fifo;		// one u32 per stereo frame (2 x s16)
+	size_t fifoRead = 0;
+	size_t fifoWrite = 0;
+	size_t fifoFill = 0;
+	size_t primeFrames = 0;
+	bool primed = false;
+	bool writerRun = false;
+	int underruns = 0;
+	std::thread writer;
+	std::mutex fifoMutex;
+	std::condition_variable dataReady;
+	std::condition_variable spaceReady;
+
+	// Time-stretch (tempo change without pitch change), used by the writer thread only
+	soundtouch::SoundTouch stretcher;
+	static constexpr unsigned int STRETCH_OUT_FRAMES = 2048;
+	static constexpr double MIN_TEMPO = 0.5;
 
 public:
 	AlsaAudioBackend()
@@ -156,6 +182,7 @@ public:
 			return false;
 		}
 
+		startWriter();
 		return true;
 	}
 
@@ -252,33 +279,150 @@ public:
 		return err;
 	}
 
+	~AlsaAudioBackend() override
+	{
+		stopWriter();
+	}
+
 	u32 push(const void* frame, u32 samples, bool wait) override
 	{
-		if (wait != pcm_blocking) {
-			snd_pcm_nonblock(handle, wait ? 0 : 1);
-			pcm_blocking = wait;
-		}
+		std::unique_lock<std::mutex> lock(fifoMutex);
+		if (!writerRun)
+			return 1;
+		if (wait)
+			spaceReady.wait(lock, [this, samples] { return !writerRun || fifo.size() - fifoFill >= samples; });
+		if (!writerRun || fifo.size() - fifoFill < samples)
+			return 1;	// stopping, or not waiting and the FIFO is full: drop this block
 
-		int rc = snd_pcm_writei(handle, frame, samples);
-		if (rc < 0)
-		{
-			snd_pcm_recover(handle, rc, 1);
-			if (rc == -EPIPE)
-			{
-				// EPIPE means underrun
-				// Write some silence then our samples
-				const size_t silence_size = buffer_size - samples;
-				void *silence = alloca(silence_size * 4);
-				memset(silence, 0, silence_size * 4);
-				snd_pcm_writei(handle, silence, silence_size);
-				snd_pcm_writei(handle, frame, samples);
-			}
-		}
+		const u32 *src = (const u32 *)frame;
+		size_t first = std::min<size_t>(samples, fifo.size() - fifoWrite);
+		memcpy(&fifo[fifoWrite], src, first * sizeof(u32));
+		if (samples > first)
+			memcpy(&fifo[0], src + first, (samples - first) * sizeof(u32));
+		fifoWrite = (fifoWrite + samples) % fifo.size();
+		fifoFill += samples;
+		dataReady.notify_one();
 		return 1;
+	}
+
+	void writeChunk(const u32 *data, size_t frames)
+	{
+		int failures = 0;
+		while (frames > 0 && failures < 3)
+		{
+			snd_pcm_sframes_t rc = snd_pcm_writei(handle, data, frames);
+			if (rc > 0)
+			{
+				data += rc;
+				frames -= rc;
+				continue;
+			}
+			failures++;
+			if (rc == -EPIPE)
+				NOTICE_LOG(AUDIO, "ALSA: underrun #%d", ++underruns);
+			if (rc < 0 && snd_pcm_recover(handle, (int)rc, 1) < 0)
+				std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+	}
+
+	void writerLoop()
+	{
+		std::vector<u32> chunk(SAMPLE_COUNT);
+		std::vector<float> stIn(SAMPLE_COUNT * 2);
+		std::vector<float> stOut(STRETCH_OUT_FRAMES * 2);
+		std::vector<s16> pcm(STRETCH_OUT_FRAMES * 2);
+		const double target = (double)std::max<size_t>(buffer_size, 4 * SAMPLE_COUNT);
+		double tempo = 1.0;
+		double tempoSum = 0.0;
+		int tempoCount = 0;
+		std::unique_lock<std::mutex> lock(fifoMutex);
+		while (writerRun)
+		{
+			// First write waits for a cushion to be banked; afterwards write whatever is available
+			dataReady.wait(lock, [this] { return !writerRun || fifoFill >= (primed ? (size_t)1 : primeFrames); });
+			if (!writerRun)
+				break;
+			primed = true;
+			size_t n = std::min<size_t>(fifoFill, SAMPLE_COUNT);
+			size_t first = std::min<size_t>(n, fifo.size() - fifoRead);
+			memcpy(chunk.data(), &fifo[fifoRead], first * sizeof(u32));
+			if (n > first)
+				memcpy(chunk.data() + first, &fifo[0], (n - first) * sizeof(u32));
+			fifoRead = (fifoRead + n) % fifo.size();
+			fifoFill -= n;
+			size_t queued = fifoFill;
+			spaceReady.notify_one();
+			lock.unlock();
+
+			// Audio banked ahead of the speaker: FIFO + ALSA buffer + stretcher output
+			snd_pcm_sframes_t avail = snd_pcm_avail(handle);
+			size_t inAlsa = (avail >= 0 && (snd_pcm_uframes_t)avail < buffer_size) ? buffer_size - (size_t)avail : 0;
+			double banked = (double)(queued + inAlsa + stretcher.numSamples());
+			// When the emulator produces audio slower than it plays, stretch it (pitch unchanged) instead of running dry
+			double wanted = std::min(1.0, std::max(MIN_TEMPO, banked / target));
+			tempo += (wanted - tempo) * 0.1;
+			stretcher.setTempo(tempo);
+
+			const s16 *src = (const s16 *)chunk.data();
+			for (size_t i = 0; i < n * 2; i++)
+				stIn[i] = (float)src[i];
+			stretcher.putSamples(stIn.data(), (unsigned int)n);
+			unsigned int got;
+			while ((got = stretcher.receiveSamples(stOut.data(), STRETCH_OUT_FRAMES)) > 0)
+			{
+				for (unsigned int i = 0; i < got * 2; i++)
+					pcm[i] = (s16)std::clamp(stOut[i], -32768.f, 32767.f);
+				writeChunk((const u32 *)pcm.data(), got);
+			}
+
+			tempoSum += tempo;
+			if (++tempoCount == 430)	// about every 5 seconds
+			{
+				NOTICE_LOG(AUDIO, "ALSA: average tempo %.3f, underruns %d", tempoSum / tempoCount, underruns);
+				tempoSum = 0.0;
+				tempoCount = 0;
+			}
+			lock.lock();
+		}
+	}
+
+	void startWriter()
+	{
+		size_t frames = std::max<size_t>((u32)config::AudioBufferSize, 2 * SAMPLE_COUNT);
+		frames -= frames % SAMPLE_COUNT;
+		{
+			std::lock_guard<std::mutex> lock(fifoMutex);
+			fifo.assign(frames, 0);
+			fifoRead = fifoWrite = fifoFill = 0;
+			primeFrames = frames / 2;
+			primed = false;
+			writerRun = true;
+			underruns = 0;
+		}
+		stretcher.clear();
+		stretcher.setChannels(2);
+		stretcher.setSampleRate(44100);
+		stretcher.setSetting(SETTING_USE_QUICKSEEK, 1);
+		stretcher.setSetting(SETTING_USE_AA_FILTER, 0);
+		stretcher.setTempo(1.0);
+		writer = std::thread(&AlsaAudioBackend::writerLoop, this);
+	}
+
+	void stopWriter()
+	{
+		{
+			std::lock_guard<std::mutex> lock(fifoMutex);
+			writerRun = false;
+		}
+		dataReady.notify_all();
+		spaceReady.notify_all();
+		if (writer.joinable())
+			writer.join();
 	}
 
 	void term() override
 	{
+		stopWriter();
 		snd_pcm_drop(handle);
 		snd_pcm_close(handle);
 	}
