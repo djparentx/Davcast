@@ -1531,3 +1531,26 @@ if(${CMAKE_GENERATOR} MATCHES "^Xcode.*|^Visual Studio.*")
 	file(GLOB_RECURSE SRC_FILES *.h *.cpp *.c *.cc *.mm)
 	source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${SRC_FILES})
 endif()
+
+# Time-stretch library for the ALSA audio backend (cloned into core/deps/soundtouch by the build script)
+if(USE_ALSA AND ALSA_FOUND AND NOT ANDROID)
+	add_library(flycast_soundtouch STATIC
+		core/deps/soundtouch/source/SoundTouch/AAFilter.cpp
+		core/deps/soundtouch/source/SoundTouch/BPMDetect.cpp
+		core/deps/soundtouch/source/SoundTouch/cpu_detect_x86.cpp
+		core/deps/soundtouch/source/SoundTouch/FIFOSampleBuffer.cpp
+		core/deps/soundtouch/source/SoundTouch/FIRFilter.cpp
+		core/deps/soundtouch/source/SoundTouch/InterpolateCubic.cpp
+		core/deps/soundtouch/source/SoundTouch/InterpolateLinear.cpp
+		core/deps/soundtouch/source/SoundTouch/InterpolateShannon.cpp
+		core/deps/soundtouch/source/SoundTouch/mmx_optimized.cpp
+		core/deps/soundtouch/source/SoundTouch/PeakFinder.cpp
+		core/deps/soundtouch/source/SoundTouch/RateTransposer.cpp
+		core/deps/soundtouch/source/SoundTouch/SoundTouch.cpp
+		core/deps/soundtouch/source/SoundTouch/sse_optimized.cpp
+		core/deps/soundtouch/source/SoundTouch/TDStretch.cpp
+	)
+	target_include_directories(flycast_soundtouch PUBLIC core/deps/soundtouch/include PRIVATE core/deps/soundtouch/include/soundtouch)
+	target_compile_definitions(flycast_soundtouch PRIVATE SOUNDTOUCH_FLOAT_SAMPLES)
+	target_link_libraries(${PROJECT_NAME} PRIVATE flycast_soundtouch)
+endif()
