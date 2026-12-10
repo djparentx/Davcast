@@ -22,6 +22,7 @@
 #include "hw/mem/addrspace.h"
 #include "hw/sh4/sh4_mem.h"
 #include "hw/sh4/sh4_sched.h"
+#include "hw/sh4/modules/mmu.h"
 #include "cfg/option.h"
 #include <cstring>
 #include "ui/perf_counters.h"
@@ -568,6 +569,7 @@ static const std::vector<u32>& spinDeny() { static const std::vector<u32> l = en
 static u64 spinMaxPass() { static const u64 v = envU32("DAVCAST_SPINPASS", 8192); return v; }
 static u32 spinReps() { static const u32 v = std::max<u32>(1, envU32("DAVCAST_SPINREPS", 1)); return v; }
 static u32 spinCap() { static const u32 v = envU32("DAVCAST_SPINCAP", 0); return v; }
+static u32 spinStackWords() { static const u32 v = std::min<u32>(SPIN_STACK_WORDS, envU32("DAVCAST_SPINSTACK", 0) / 4); return v; }
 
 static bool inList(const std::vector<u32>& list, u32 addr) {
 	return std::find(list.begin(), list.end(), addr) != list.end();
@@ -596,20 +598,20 @@ static void spinDump()
 		return a->iSkipped != b->iSkipped ? a->iSkipped > b->iSkipped : a->iHits > b->iHits;
 	});
 	const double t = std::chrono::duration<double>(now - start).count();
-	fprintf(file, "%7s %4s %8s %3s %9s %9s %9s %12s %9s\n",
-			"time_s", "rank", "addr", "on", "visits", "hits", "skips", "skipped_cyc", "avg_pass");
+	fprintf(file, "%7s %4s %8s %3s %9s %9s %9s %12s %9s %9s\n",
+			"time_s", "rank", "addr", "on", "visits", "hits", "skips", "skipped_cyc", "avg_pass", "stkrej");
 	for (size_t i = 0; i < loops.size() && i < 24; i++)
 	{
 		const SpinLoop *l = loops[i];
-		fprintf(file, "%7.1f %4u %08x %3u %9u %9u %9u %12llu %9llu\n", t, (unsigned)i + 1, l->vaddr, l->enabled,
+		fprintf(file, "%7.1f %4u %08x %3u %9u %9u %9u %12llu %9llu %9u\n", t, (unsigned)i + 1, l->vaddr, l->enabled,
 				l->iVisits, l->iHits, l->iSkips, (unsigned long long)l->iSkipped,
-				(unsigned long long)(l->iHits != 0 ? l->iPass / l->iHits : 0));
+				(unsigned long long)(l->iHits != 0 ? l->iPass / l->iHits : 0), l->iStkRej);
 	}
 	fflush(file);
 	for (auto& it : spinLoops)
 	{
 		SpinLoop *l = it.second;
-		l->iVisits = l->iHits = l->iSkips = 0;
+		l->iVisits = l->iHits = l->iSkips = l->iStkRej = 0;
 		l->iSkipped = l->iPass = 0;
 	}
 }
@@ -635,6 +637,30 @@ SpinLoop *matchSpin(const RuntimeBlockInfo *block)
 		perf::onSpin(perf::SpHead);
 	}
 	return loop->enabled != 0 ? loop : nullptr;
+}
+
+// Copies spinStackWords() words at r15 into s.stk (zero when off). False if the stack isn't readable main ram.
+static bool spinStack(const Sh4Context *ctx, SpinState& s)
+{
+	memset(s.stk, 0, sizeof(s.stk));
+	const u32 words = spinStackWords();
+	u32 va = ctx->r[15] & ~3u;
+	u32 base = 0;
+	for (u32 i = 0; i < words; i++, va += 4)
+	{
+		if (i == 0 || (va & 0xfff) == 0)
+		{
+			// one translation per 4 KB page; FAST_MMU lookups change no guest state
+			u32 pa = va;
+			if (mmu_enabled() && mmu_data_translation<MMU_TT_DREAD>(va, pa) != MmuError::NONE)
+				return false;
+			if ((pa & 0x1C000000) != 0x0C000000)	// main ram only: never read a register
+				return false;
+			base = pa & ~0xfffu;
+		}
+		s.stk[i] = addrspace::read32(base | (va & 0xfff));
+	}
+	return true;
 }
 
 static void spinCapture(const Sh4Context *ctx, SpinState& s)
@@ -664,10 +690,15 @@ void checkSpin(SpinLoop *loop, Sh4Context *ctx)
 	const u64 now = sh4_sched_now64() + (u64)(s64)(SH4_TIMESLICE - ctx->cycle_counter);
 	SpinState state;
 	spinCapture(ctx, state);
-	const bool same = loop->valid && now - loop->time <= spinMaxPass()
-			&& memcmp(&state, &loop->state, sizeof(state)) == 0;
+	const bool stackOk = spinStack(ctx, state);
+	const bool regsSame = loop->valid && now - loop->time <= spinMaxPass()
+			&& memcmp(&state, &loop->state, offsetof(SpinState, stk)) == 0;
+	const bool stackSame = memcmp(state.stk, loop->state.stk, sizeof(state.stk)) == 0;
+	if (regsSame && !stackSame)
+		loop->iStkRej++;
+	const bool same = regsSame && stackSame;
 	const u64 pass = now - loop->time;
-	loop->valid = true;
+	loop->valid = stackOk;
 	loop->time = now;
 	loop->state = state;
 	if (!same)

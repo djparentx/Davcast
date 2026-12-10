@@ -91,11 +91,14 @@ struct PollLoop
 //   DAVCAST_SPINPASS=N		longest pass in sh4 cycles (default 8192)
 //   DAVCAST_SPINREPS=N		repeated passes in a row needed before skipping (default 1)
 //   DAVCAST_SPINCAP=N		skip at most N sh4 cycles at a time (default 0: up to the next scheduler event)
+//   DAVCAST_SPINSTACK=N		also compare N bytes at r15 (max 256, default 0): loops counting on the stack aren't waits
+static constexpr u32 SPIN_STACK_WORDS = 64;
 struct SpinState
 {
 	u32 r[16];
 	float fr[16];
 	u32 pr, gbr, fpul, macl, mach, sr, fpscr;
+	u32 stk[SPIN_STACK_WORDS];	// keep last: the registers are compared up to here
 };
 
 struct SpinLoop
@@ -112,6 +115,7 @@ struct SpinLoop
 	u32 iVisits;
 	u32 iHits;
 	u32 iSkips;
+	u32 iStkRej;		// same registers, different stack (DAVCAST_SPINSTACK)
 	u64 iSkipped;		// cycles skipped
 	u64 iPass;			// sum of the pass lengths of the repeats, in cycles
 };
