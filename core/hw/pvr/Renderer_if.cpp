@@ -411,10 +411,12 @@ static void rend_create_renderer()
 	switch (config::RendererType)
 	{
 	default:
-#ifdef USE_OPENGL
+#if defined(USE_OPENGL) || defined(GLES)
 	case RenderType::OpenGL:
 		renderer = rend_GLES2();
 		break;
+#endif
+#ifdef USE_OPENGL
 #if !defined(GLES2) && !defined(__APPLE__)
 	case RenderType::OpenGL_OIT:
 		renderer = rend_GL4();

@@ -415,6 +415,19 @@ public:
 			switch (op.op)
 			{
 			case shop_ifb:	// Interpreter fallback
+			{
+				// DavCast: double precision fpu ops inline when FPSCR.PR is set (checked at run time)
+				Label ifbCall;
+				Label ifbDone;
+				const bool nativeDouble = block->fpu_cfg.PR && isNativeDoubleOp(op.rs3._imm);
+				if (nativeDouble)
+				{
+					Ldr(w0, sh4_context_mem_operand(&sh4ctx.fpscr));
+					Tbz(w0, 19, &ifbCall);	// PR
+					GenDoubleOp(op.rs3._imm);
+					B(&ifbDone);
+					Bind(&ifbCall);
+				}
 				if (op.rs1._imm)	// if NeedPC()
 				{
 					Mov(w10, op.rs2._imm);
@@ -434,7 +447,9 @@ public:
 
 					GenCallRuntime(interpreter_fallback);
 				}
-
+				if (nativeDouble)
+					Bind(&ifbDone);
+			}
 				break;
 
 			case shop_jcond:
@@ -2157,6 +2172,107 @@ private:
 		ccSave();
 		GenCallRuntimeNoSync(function);
 		ccLoad();
+	}
+
+	// DavCast: double precision ops done inline (GenDoubleOp)
+	static bool isNativeDoubleOp(u32 op)
+	{
+		if ((op & 0xF000) != 0xF000)
+			return false;
+		if ((op & 0xF) <= 5)
+			return true;	// fadd fsub fmul fdiv fcmp/eq fcmp/gt
+		switch (op & 0xFF)
+		{
+		case 0x5D:	// fabs
+		case 0x6D:	// fsqrt
+		case 0x2D:	// float
+		case 0x3D:	// ftrc
+		case 0xBD:	// fcnvds
+		case 0xAD:	// fcnvsd
+			return true;
+		default:
+			return false;
+		}
+	}
+
+	// DRn is fr[2n] (high word) : fr[2n+1] (low word)
+	void LoadDR(const VRegister& d, u32 n)
+	{
+		Ldr(x0, sh4_context_mem_operand(&sh4ctx.fr[n * 2]));
+		Ror(x0, x0, 32);
+		Fmov(d, x0);
+	}
+	void StoreDR(u32 n, const VRegister& d)
+	{
+		Fmov(x0, d);
+		Ror(x0, x0, 32);
+		Str(x0, sh4_context_mem_operand(&sh4ctx.fr[n * 2]));
+	}
+
+	// DavCast: the PR=1 part of the sh4_fpu.cpp handlers, same host instructions (the FPCR rounding mode and flush to
+	// zero are set from FPSCR by UpdateFPSCR). Registers are all flushed before an ifb op: x0-x2, d0, d1 are free.
+	void GenDoubleOp(u32 op)
+	{
+		const u32 n = (op >> 9) & 7;
+		const u32 m = (op >> 5) & 7;
+		if ((op & 0xF) <= 5)
+		{
+			LoadDR(d0, n);
+			LoadDR(d1, m);
+			switch (op & 0xF)
+			{
+			case 0: Fadd(d0, d0, d1); break;
+			case 1: Fsub(d0, d0, d1); break;
+			case 2: Fmul(d0, d0, d1); break;
+			case 3: Fdiv(d0, d0, d1); break;
+			case 4:
+			case 5:
+				Fcmp(d0, d1);
+				Cset(w1, (op & 0xF) == 4 ? eq : gt);
+				Str(w1, sh4_context_mem_operand(&sh4ctx.sr.T));
+				return;
+			}
+			StoreDR(n, d0);
+			return;
+		}
+		switch (op & 0xFF)
+		{
+		case 0x5D:	// fabs: fr_hex(n & 0xE) &= 0x7FFFFFFF
+			Ldr(w1, sh4_context_mem_operand(&sh4ctx.fr[n * 2]));
+			And(w1, w1, 0x7FFFFFFF);
+			Str(w1, sh4_context_mem_operand(&sh4ctx.fr[n * 2]));
+			break;
+		case 0x6D:	// fsqrt
+			LoadDR(d0, n);
+			Fsqrt(d0, d0);
+			StoreDR(n, d0);
+			break;
+		case 0x2D:	// float: (double)(int)fpul
+			Ldr(w1, sh4_context_mem_operand(&sh4ctx.fpul));
+			Scvtf(d0, w1);
+			StoreDR(n, d0);
+			break;
+		case 0x3D:	// ftrc: NaN gives 0x80000000, else (u32)(s32)f
+			LoadDR(d0, n);
+			Fcvtzs(w1, d0);
+			Fcmp(d0, d0);
+			Mov(w2, 0x80000000);
+			Csel(w1, w1, w2, vc);
+			Str(w1, sh4_context_mem_operand(&sh4ctx.fpul));
+			break;
+		case 0xBD:	// fcnvds: fpul = (float)DRn
+			LoadDR(d0, n);
+			Fcvt(s0, d0);
+			Str(s0, sh4_context_mem_operand(&sh4ctx.fpul));
+			break;
+		case 0xAD:	// fcnvsd: DRn = (double)(float)fpul
+			Ldr(s0, sh4_context_mem_operand(&sh4ctx.fpul));
+			Fcvt(d0, s0);
+			StoreDR(n, d0);
+			break;
+		default:
+			die("GenDoubleOp: unsupported op");
+		}
 	}
 
 	// DavCast: generated code loads guest memory through the direct MMU window (x27)
