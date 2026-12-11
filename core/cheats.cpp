@@ -470,8 +470,22 @@ static void pokeCallback(Event event, void *param)
 		WriteMem8_nommu(0x8C000000 + poke.first, poke.second);
 }
 
+// DavCast: per-game fixes, always on (not cheats: no cheat file, cheat menu or setting turns them off)
+static void rally2Fix(Event event, void *param)
+{
+	// Sega Rally 2 (USA): the game renders at 30 fps (same writes as the DAVCAST_POKE test)
+	WriteMem8_nommu(0x8CA637BF, 0);
+	WriteMem8_nommu(0x8CA63B9D, 1);
+}
+
 void CheatManager::reset(const std::string& gameId)
 {
+	EventManager::unlisten(Event::VBlank, rally2Fix);
+	if (gameId == "MK-51019")
+	{
+		EventManager::listen(Event::VBlank, rally2Fix);
+		NOTICE_LOG(COMMON, "Sega Rally 2: 30 fps fix on");
+	}
 	static bool pokeListening;
 	if (!pokeListening && !parsePokes().empty())
 	{
@@ -626,12 +640,6 @@ found_cheats:
 			// hack the slave sync procedure
 			cheats.emplace_back(Cheat::Type::runNextIfEq, "easy sync ifeq", true, 32, 0x052ee0, 0x40200000, true);
 			cheats.emplace_back(Cheat::Type::setValue,    "easy sync",      true, 32, 0x052ee0, 0x4cbebc20, true); // 2.5 -> 100000000
-		}
-		else if (gameId == "MK-51019")		// Sega Rally 2 (USA)
-		{
-			// DavCast: the game renders at 30 fps (same values as the DAVCAST_POKE test, written every vblank)
-			cheats.emplace_back(Cheat::Type::setValue, "30 fps 1", true, 8, 0x00a637bf, 0, true);
-			cheats.emplace_back(Cheat::Type::setValue, "30 fps 2", true, 8, 0x00a63b9d, 1, true);
 		}
 
 
