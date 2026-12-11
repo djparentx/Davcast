@@ -285,21 +285,6 @@ void bm_AddBlock(RuntimeBlockInfo* blk)
 	verify((void*)bm_GetCode(block->addr) == (void*)ngen_FailedToFindBlock);
 	FPCA(block->addr) = (DynarecCodeEntryPtr)CC_RW2RX(block->code);
 
-	// DavCast TEMPORARY diagnostics: DAVCAST_JITMAP=1 logs every compiled block (host rx address, size, sh4 addresses)
-	// to /opt/davcast/davcast_jitmap.log, to map perf samples in the code cache back to sh4 blocks
-	static FILE *jitMap = [] {
-		const char *env = getenv("DAVCAST_JITMAP");
-		FILE *f = env != nullptr && env[0] == '1' ? fopen("/opt/davcast/davcast_jitmap.log", "w") : nullptr;
-		if (f != nullptr)
-			fprintf(f, "%-16s %6s %8s %8s\n", "rx", "size", "addr", "vaddr");
-		return f;
-	}();
-	if (jitMap != nullptr)
-	{
-		fprintf(jitMap, "%016lx %6u %08X %08X\n", (unsigned long)(uintptr_t)CC_RW2RX(block->code), block->host_code_size, block->addr, block->vaddr);
-		fflush(jitMap);
-	}
-
 #ifdef DYNA_OPROF
 	if (oprofHandle)
 	{

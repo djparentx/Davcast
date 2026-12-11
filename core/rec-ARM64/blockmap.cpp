@@ -18,6 +18,7 @@
 #include "blockmap.h"
 #include "hw/sh4/dyna/blockmanager.h"
 #include "hw/sh4/dyna/shil.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <set>
@@ -205,6 +206,16 @@ void onBlock(const RuntimeBlockInfo *block, const void *rxCode, u32 slowMemOps)
 			block->vaddr, block->guest_opcodes, (u32)block->oplist.size(),
 			readmConst, readmReg, writemConst, writemReg, fpu, helper, ifb,
 			(u32)block->BlockType, block->temp_block ? 1 : 0, names.c_str(), block->BranchBlock, block->NextBlock, slowMemOps);
+	// DavCast: the block's MMU slow paths in the cold region (DAVCAST_COLDSPLIT): rx start, rx end, sh4 vaddr
+	if (block->mmuColdSize != 0 && !block->mmuDirect.empty())
+	{
+		u32 coldOffset = block->mmuDirect[0].slowOffset;
+		for (const auto& site : block->mmuDirect)
+			coldOffset = std::min(coldOffset, site.slowOffset);
+		const uintptr_t cold = start + coldOffset;
+		fprintf(f, "K %016llx %016llx %08x\n", (unsigned long long)cold, (unsigned long long)(cold + block->mmuColdSize),
+				block->vaddr);
+	}
 
 	FILE *d = dumpFile();
 	if (d == nullptr)
