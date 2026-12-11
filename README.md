@@ -2,7 +2,7 @@
 
 <img src="shell/linux/flycast.png" alt="DavCast logo" width="150"/>
 
-**DavCast** is a Sega Dreamcast, Naomi, Naomi 2 and Atomiswave emulator for RK3326 handhelds (R36S and similar) running dArkOSen.
+**DavCast** is a Sega Dreamcast, Naomi, Naomi 2 and Atomiswave emulator for RK3326 handhelds (R36S and similar) running DavOS.
 
 Current version: **1.0.0**
 
