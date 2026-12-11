@@ -47,7 +47,7 @@
 - Vulkan rotation for portrait panels, no extra pass
 - Vulkan is the default renderer, with OpenGL fallback
 - Texture filtering defaults to the game's own setting
-- 16x anisotropic filtering by default
+- 8x anisotropic filtering by default
 
 ## Graphics (two-volume shadows)
 - Shadows fixed in games that use two-volume shadowed polygons (e.g. 2K2 World Series Baseball): no more solid black shadows
