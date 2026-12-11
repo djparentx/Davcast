@@ -474,8 +474,35 @@ static void pokeCallback(Event event, void *param)
 static void rally2Fix(Event event, void *param)
 {
 	// Sega Rally 2 (USA): the game renders at 30 fps (same writes as the DAVCAST_POKE test)
-	WriteMem8_nommu(0x8CA637BF, 0);
-	WriteMem8_nommu(0x8CA63B9D, 1);
+	static const u32 addrs[2] = { 0x8CA637BF, 0x8CA63B9D };
+	static const u8 values[2] = { 0, 1 };
+	static u32 frame;
+	static u32 changed[2];	// vblanks where the game changed the byte since our last write
+	static u32 notZero[2];	// vblanks where the byte differed from our value before writing
+	frame++;
+	// diagnostic (R2DIAG): read back before writing
+	u8 before[2];
+	for (int i = 0; i < 2; i++)
+	{
+		before[i] = ReadMem8_nommu(addrs[i]);
+		if (frame > 1 && before[i] != values[i])
+			changed[i]++;
+		if (before[i] != values[i])
+			notZero[i]++;
+	}
+	if (frame == 1 || frame == 120 || frame == 600 || (frame % 1800) == 0)
+	{
+		for (int i = 0; i < 2; i++)
+		{
+			char hex[16 * 3 + 1];
+			for (int j = 0; j < 16; j++)
+				snprintf(hex + j * 3, 4, "%02x ", ReadMem8_nommu(addrs[i] - 8 + j));
+			NOTICE_LOG(COMMON, "R2DIAG frame %u addr %08x before %02x want %02x changed %u differ %u ctx(-8..+7) %s",
+					frame, addrs[i], before[i], values[i], changed[i], notZero[i], hex);
+		}
+	}
+	for (int i = 0; i < 2; i++)
+		WriteMem8_nommu(addrs[i], values[i]);
 }
 
 void CheatManager::reset(const std::string& gameId)
