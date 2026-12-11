@@ -592,6 +592,12 @@ found_cheats:
 			cheats.emplace_back(Cheat::Type::runNextIfEq, "easy sync ifeq", true, 32, 0x052ee0, 0x40200000, true);
 			cheats.emplace_back(Cheat::Type::setValue,    "easy sync",      true, 32, 0x052ee0, 0x4cbebc20, true); // 2.5 -> 100000000
 		}
+		else if (gameId == "MK-51019")		// Sega Rally 2 (USA)
+		{
+			// DavCast: the game renders at 30 fps (same values as the DAVCAST_POKE test, written every vblank)
+			cheats.emplace_back(Cheat::Type::setValue, "30 fps 1", true, 8, 0x00a637bf, 0, true);
+			cheats.emplace_back(Cheat::Type::setValue, "30 fps 2", true, 8, 0x00a63b9d, 1, true);
+		}
 
 
 		if (cheats.size() > cheatCount)
