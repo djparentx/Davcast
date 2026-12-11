@@ -26,7 +26,7 @@ namespace config {
 Option<bool> DynarecEnabled("", true);
 Option<bool> DynarecIdleSkip("", true);
 Option<bool> DynarecFastMatrix("", true);
-IntOption Sh4Clock(CORE_OPTION_NAME "_sh4clock", 200);
+IntOption Sh4Clock(CORE_OPTION_NAME "_sh4clock", 150);
 
 // General
 
@@ -51,7 +51,7 @@ Option<bool> AutoLatency("");
 
 OptionString AudioBackend("", "auto");
 Option<bool> VmuSound(CORE_OPTION_NAME "_vmu_sound", false);
-Option<bool> ThreadedSound("", false);
+Option<bool> ThreadedSound("", true);
 
 // Rendering
 
@@ -89,7 +89,7 @@ std::array<Option<int>, 4> CrosshairColor {
 };
 Option<int> SkipFrame(CORE_OPTION_NAME "_frame_skipping");
 Option<int> MaxThreads("", 3);
-Option<int> AutoSkipFrame(CORE_OPTION_NAME "_auto_skip_frame", 0);
+Option<int> AutoSkipFrame(CORE_OPTION_NAME "_auto_skip_frame", 2);
 Option<int> RenderResolution("", 480);
 Option<bool> IntegerScale("");
 Option<bool> LinearInterpolation("", true);

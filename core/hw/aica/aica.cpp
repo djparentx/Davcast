@@ -99,7 +99,6 @@ constexpr int AICA_TICK = 4535;		// 44.1 KHz
 
 static int AicaUpdate(int tag, int cycles, int jitter, void *arg)
 {
-#ifndef LIBRETRO
 	thread::sync();
 	if (config::ThreadedSound)
 	{
@@ -107,7 +106,6 @@ static int AicaUpdate(int tag, int cycles, int jitter, void *arg)
 		thread::kick(thread::BatchSize);
 		return AICA_TICK * thread::BatchSize;
 	}
-#endif
 	arm::run(1);
 
 	return AICA_TICK;

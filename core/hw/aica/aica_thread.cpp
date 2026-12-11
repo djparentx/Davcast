@@ -14,7 +14,6 @@
     You should have received a copy of the GNU General Public License
     along with DavCast.  If not, see <https://www.gnu.org/licenses/>.
 */
-#ifndef LIBRETRO
 #include "aica_thread.h"
 #include "hw/arm7/arm7.h"
 #include "hw/gdrom/gdrom_if.h"
@@ -142,4 +141,3 @@ bool takeCdda(s16 *sector)
 }
 
 }
-#endif

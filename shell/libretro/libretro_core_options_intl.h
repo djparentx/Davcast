@@ -838,7 +838,7 @@ struct retro_core_option_v2_definition option_defs_ar[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -986,9 +986,9 @@ struct retro_core_option_v2_definition option_defs_ar[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -1121,7 +1121,7 @@ struct retro_core_option_v2_definition option_defs_ar[] = {
          { "500", OPTION_VAL_500_AR },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -2938,7 +2938,7 @@ struct retro_core_option_v2_definition option_defs_ast[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -3086,9 +3086,9 @@ struct retro_core_option_v2_definition option_defs_ast[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -3221,7 +3221,7 @@ struct retro_core_option_v2_definition option_defs_ast[] = {
          { "500", OPTION_VAL_500_AST },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -5038,7 +5038,7 @@ struct retro_core_option_v2_definition option_defs_be[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -5186,9 +5186,9 @@ struct retro_core_option_v2_definition option_defs_be[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -5321,7 +5321,7 @@ struct retro_core_option_v2_definition option_defs_be[] = {
          { "500", OPTION_VAL_500_BE },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -7138,7 +7138,7 @@ struct retro_core_option_v2_definition option_defs_bg[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -7286,9 +7286,9 @@ struct retro_core_option_v2_definition option_defs_bg[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -7421,7 +7421,7 @@ struct retro_core_option_v2_definition option_defs_bg[] = {
          { "500", OPTION_VAL_500_BG },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -9238,7 +9238,7 @@ struct retro_core_option_v2_definition option_defs_ca[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -9386,9 +9386,9 @@ struct retro_core_option_v2_definition option_defs_ca[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -9521,7 +9521,7 @@ struct retro_core_option_v2_definition option_defs_ca[] = {
          { "500", OPTION_VAL_500_CA },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -11338,7 +11338,7 @@ struct retro_core_option_v2_definition option_defs_chs[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -11486,9 +11486,9 @@ struct retro_core_option_v2_definition option_defs_chs[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -11621,7 +11621,7 @@ struct retro_core_option_v2_definition option_defs_chs[] = {
          { "500", OPTION_VAL_500_CHS },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -13438,7 +13438,7 @@ struct retro_core_option_v2_definition option_defs_cht[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -13586,9 +13586,9 @@ struct retro_core_option_v2_definition option_defs_cht[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -13721,7 +13721,7 @@ struct retro_core_option_v2_definition option_defs_cht[] = {
          { "500", OPTION_VAL_500_CHT },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -15538,7 +15538,7 @@ struct retro_core_option_v2_definition option_defs_cs[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -15686,9 +15686,9 @@ struct retro_core_option_v2_definition option_defs_cs[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -15821,7 +15821,7 @@ struct retro_core_option_v2_definition option_defs_cs[] = {
          { "500", OPTION_VAL_500_CS },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -17638,7 +17638,7 @@ struct retro_core_option_v2_definition option_defs_cy[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -17786,9 +17786,9 @@ struct retro_core_option_v2_definition option_defs_cy[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -17921,7 +17921,7 @@ struct retro_core_option_v2_definition option_defs_cy[] = {
          { "500", OPTION_VAL_500_CY },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -19738,7 +19738,7 @@ struct retro_core_option_v2_definition option_defs_da[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -19886,9 +19886,9 @@ struct retro_core_option_v2_definition option_defs_da[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -20021,7 +20021,7 @@ struct retro_core_option_v2_definition option_defs_da[] = {
          { "500", OPTION_VAL_500_DA },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -21838,7 +21838,7 @@ struct retro_core_option_v2_definition option_defs_de[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -21986,9 +21986,9 @@ struct retro_core_option_v2_definition option_defs_de[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -22121,7 +22121,7 @@ struct retro_core_option_v2_definition option_defs_de[] = {
          { "500", OPTION_VAL_500_DE },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -23938,7 +23938,7 @@ struct retro_core_option_v2_definition option_defs_el[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -24086,9 +24086,9 @@ struct retro_core_option_v2_definition option_defs_el[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -24221,7 +24221,7 @@ struct retro_core_option_v2_definition option_defs_el[] = {
          { "500", OPTION_VAL_500_EL },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -26038,7 +26038,7 @@ struct retro_core_option_v2_definition option_defs_en[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -26186,9 +26186,9 @@ struct retro_core_option_v2_definition option_defs_en[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -26321,7 +26321,7 @@ struct retro_core_option_v2_definition option_defs_en[] = {
          { "500", OPTION_VAL_500_EN },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -28138,7 +28138,7 @@ struct retro_core_option_v2_definition option_defs_eo[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -28286,9 +28286,9 @@ struct retro_core_option_v2_definition option_defs_eo[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -28421,7 +28421,7 @@ struct retro_core_option_v2_definition option_defs_eo[] = {
          { "500", OPTION_VAL_500_EO },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -30238,7 +30238,7 @@ struct retro_core_option_v2_definition option_defs_es[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -30386,9 +30386,9 @@ struct retro_core_option_v2_definition option_defs_es[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -30521,7 +30521,7 @@ struct retro_core_option_v2_definition option_defs_es[] = {
          { "500", OPTION_VAL_500_ES },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -32338,7 +32338,7 @@ struct retro_core_option_v2_definition option_defs_fa[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -32486,9 +32486,9 @@ struct retro_core_option_v2_definition option_defs_fa[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -32621,7 +32621,7 @@ struct retro_core_option_v2_definition option_defs_fa[] = {
          { "500", OPTION_VAL_500_FA },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -34438,7 +34438,7 @@ struct retro_core_option_v2_definition option_defs_fi[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -34586,9 +34586,9 @@ struct retro_core_option_v2_definition option_defs_fi[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -34721,7 +34721,7 @@ struct retro_core_option_v2_definition option_defs_fi[] = {
          { "500", OPTION_VAL_500_FI },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -36538,7 +36538,7 @@ struct retro_core_option_v2_definition option_defs_fr[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -36686,9 +36686,9 @@ struct retro_core_option_v2_definition option_defs_fr[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -36821,7 +36821,7 @@ struct retro_core_option_v2_definition option_defs_fr[] = {
          { "500", OPTION_VAL_500_FR },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -38638,7 +38638,7 @@ struct retro_core_option_v2_definition option_defs_ga[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -38786,9 +38786,9 @@ struct retro_core_option_v2_definition option_defs_ga[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -38921,7 +38921,7 @@ struct retro_core_option_v2_definition option_defs_ga[] = {
          { "500", OPTION_VAL_500_GA },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -40738,7 +40738,7 @@ struct retro_core_option_v2_definition option_defs_gl[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -40886,9 +40886,9 @@ struct retro_core_option_v2_definition option_defs_gl[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -41021,7 +41021,7 @@ struct retro_core_option_v2_definition option_defs_gl[] = {
          { "500", OPTION_VAL_500_GL },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -42838,7 +42838,7 @@ struct retro_core_option_v2_definition option_defs_he[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -42986,9 +42986,9 @@ struct retro_core_option_v2_definition option_defs_he[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -43121,7 +43121,7 @@ struct retro_core_option_v2_definition option_defs_he[] = {
          { "500", OPTION_VAL_500_HE },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -44938,7 +44938,7 @@ struct retro_core_option_v2_definition option_defs_hr[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -45086,9 +45086,9 @@ struct retro_core_option_v2_definition option_defs_hr[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -45221,7 +45221,7 @@ struct retro_core_option_v2_definition option_defs_hr[] = {
          { "500", OPTION_VAL_500_HR },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -47038,7 +47038,7 @@ struct retro_core_option_v2_definition option_defs_hu[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -47186,9 +47186,9 @@ struct retro_core_option_v2_definition option_defs_hu[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -47321,7 +47321,7 @@ struct retro_core_option_v2_definition option_defs_hu[] = {
          { "500", OPTION_VAL_500_HU },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -49138,7 +49138,7 @@ struct retro_core_option_v2_definition option_defs_id[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -49286,9 +49286,9 @@ struct retro_core_option_v2_definition option_defs_id[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -49421,7 +49421,7 @@ struct retro_core_option_v2_definition option_defs_id[] = {
          { "500", OPTION_VAL_500_ID },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -51238,7 +51238,7 @@ struct retro_core_option_v2_definition option_defs_it[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -51386,9 +51386,9 @@ struct retro_core_option_v2_definition option_defs_it[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -51521,7 +51521,7 @@ struct retro_core_option_v2_definition option_defs_it[] = {
          { "500", OPTION_VAL_500_IT },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -53338,7 +53338,7 @@ struct retro_core_option_v2_definition option_defs_ja[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -53486,9 +53486,9 @@ struct retro_core_option_v2_definition option_defs_ja[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -53621,7 +53621,7 @@ struct retro_core_option_v2_definition option_defs_ja[] = {
          { "500", OPTION_VAL_500_JA },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -55438,7 +55438,7 @@ struct retro_core_option_v2_definition option_defs_ko[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -55586,9 +55586,9 @@ struct retro_core_option_v2_definition option_defs_ko[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -55721,7 +55721,7 @@ struct retro_core_option_v2_definition option_defs_ko[] = {
          { "500", OPTION_VAL_500_KO },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -57538,7 +57538,7 @@ struct retro_core_option_v2_definition option_defs_nl[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -57686,9 +57686,9 @@ struct retro_core_option_v2_definition option_defs_nl[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -57821,7 +57821,7 @@ struct retro_core_option_v2_definition option_defs_nl[] = {
          { "500", OPTION_VAL_500_NL },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -59638,7 +59638,7 @@ struct retro_core_option_v2_definition option_defs_no[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -59786,9 +59786,9 @@ struct retro_core_option_v2_definition option_defs_no[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -59921,7 +59921,7 @@ struct retro_core_option_v2_definition option_defs_no[] = {
          { "500", OPTION_VAL_500_NO },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -61738,7 +61738,7 @@ struct retro_core_option_v2_definition option_defs_or[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -61886,9 +61886,9 @@ struct retro_core_option_v2_definition option_defs_or[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -62021,7 +62021,7 @@ struct retro_core_option_v2_definition option_defs_or[] = {
          { "500", OPTION_VAL_500_OR },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -63838,7 +63838,7 @@ struct retro_core_option_v2_definition option_defs_pl[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -63986,9 +63986,9 @@ struct retro_core_option_v2_definition option_defs_pl[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -64121,7 +64121,7 @@ struct retro_core_option_v2_definition option_defs_pl[] = {
          { "500", OPTION_VAL_500_PL },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -65938,7 +65938,7 @@ struct retro_core_option_v2_definition option_defs_pt_br[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -66086,9 +66086,9 @@ struct retro_core_option_v2_definition option_defs_pt_br[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -66221,7 +66221,7 @@ struct retro_core_option_v2_definition option_defs_pt_br[] = {
          { "500", OPTION_VAL_500_PT_BR },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -68038,7 +68038,7 @@ struct retro_core_option_v2_definition option_defs_pt_pt[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -68186,9 +68186,9 @@ struct retro_core_option_v2_definition option_defs_pt_pt[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -68321,7 +68321,7 @@ struct retro_core_option_v2_definition option_defs_pt_pt[] = {
          { "500", OPTION_VAL_500_PT_PT },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -70138,7 +70138,7 @@ struct retro_core_option_v2_definition option_defs_ru[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -70286,9 +70286,9 @@ struct retro_core_option_v2_definition option_defs_ru[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -70421,7 +70421,7 @@ struct retro_core_option_v2_definition option_defs_ru[] = {
          { "500", OPTION_VAL_500_RU },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -72238,7 +72238,7 @@ struct retro_core_option_v2_definition option_defs_sk[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -72386,9 +72386,9 @@ struct retro_core_option_v2_definition option_defs_sk[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -72521,7 +72521,7 @@ struct retro_core_option_v2_definition option_defs_sk[] = {
          { "500", OPTION_VAL_500_SK },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -74338,7 +74338,7 @@ struct retro_core_option_v2_definition option_defs_sr[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -74486,9 +74486,9 @@ struct retro_core_option_v2_definition option_defs_sr[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -74621,7 +74621,7 @@ struct retro_core_option_v2_definition option_defs_sr[] = {
          { "500", OPTION_VAL_500_SR },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -76438,7 +76438,7 @@ struct retro_core_option_v2_definition option_defs_sv[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -76586,9 +76586,9 @@ struct retro_core_option_v2_definition option_defs_sv[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -76721,7 +76721,7 @@ struct retro_core_option_v2_definition option_defs_sv[] = {
          { "500", OPTION_VAL_500_SV },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -78538,7 +78538,7 @@ struct retro_core_option_v2_definition option_defs_th[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -78686,9 +78686,9 @@ struct retro_core_option_v2_definition option_defs_th[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -78821,7 +78821,7 @@ struct retro_core_option_v2_definition option_defs_th[] = {
          { "500", OPTION_VAL_500_TH },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -80638,7 +80638,7 @@ struct retro_core_option_v2_definition option_defs_tr[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -80786,9 +80786,9 @@ struct retro_core_option_v2_definition option_defs_tr[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -80921,7 +80921,7 @@ struct retro_core_option_v2_definition option_defs_tr[] = {
          { "500", OPTION_VAL_500_TR },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -82738,7 +82738,7 @@ struct retro_core_option_v2_definition option_defs_tt[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -82886,9 +82886,9 @@ struct retro_core_option_v2_definition option_defs_tt[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -83021,7 +83021,7 @@ struct retro_core_option_v2_definition option_defs_tt[] = {
          { "500", OPTION_VAL_500_TT },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -84838,7 +84838,7 @@ struct retro_core_option_v2_definition option_defs_uk[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -84986,9 +84986,9 @@ struct retro_core_option_v2_definition option_defs_uk[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -85121,7 +85121,7 @@ struct retro_core_option_v2_definition option_defs_uk[] = {
          { "500", OPTION_VAL_500_UK },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -86938,7 +86938,7 @@ struct retro_core_option_v2_definition option_defs_val[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -87086,9 +87086,9 @@ struct retro_core_option_v2_definition option_defs_val[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -87221,7 +87221,7 @@ struct retro_core_option_v2_definition option_defs_val[] = {
          { "500", OPTION_VAL_500_VAL },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",
@@ -89038,7 +89038,7 @@ struct retro_core_option_v2_definition option_defs_vn[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -89186,9 +89186,9 @@ struct retro_core_option_v2_definition option_defs_vn[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -89321,7 +89321,7 @@ struct retro_core_option_v2_definition option_defs_vn[] = {
          { "500", OPTION_VAL_500_VN },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",

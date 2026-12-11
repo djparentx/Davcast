@@ -14,7 +14,6 @@
     You should have received a copy of the GNU General Public License
     along with DavCast.  If not, see <https://www.gnu.org/licenses/>.
 */
-#ifndef LIBRETRO
 #include "idleskip.h"
 #include "hw/sh4/dyna/blockmanager.h"
 #include "hw/sh4/dyna/shil.h"
@@ -293,4 +292,3 @@ void checkWince(Sh4Context *ctx)
 }
 
 }
-#endif

@@ -8,7 +8,7 @@
 #pragma once
 #include "types.h"
 
-#if defined(__linux__) && !defined(__ANDROID__) && HOST_CPU == CPU_ARM64 && defined(FAST_MMU) && !defined(LIBRETRO)
+#if defined(__linux__) && !defined(__ANDROID__) && HOST_CPU == CPU_ARM64 && defined(FAST_MMU)
 #define DAVCAST_MMUWIN 1
 #endif
 

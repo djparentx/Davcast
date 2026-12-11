@@ -27,7 +27,6 @@ void applyDeferredSh4Ints();
 
 namespace thread
 {
-#ifndef LIBRETRO
 // Number of samples per batch
 constexpr u32 BatchSize = 128;
 // True when called from the AICA thread
@@ -45,11 +44,5 @@ void requestSh4IntUpdate();
 void prefetchCdda();
 // AICA thread: gets the prefetched CDDA sector. Returns false if threaded sound isn't running.
 bool takeCdda(s16 *sector);
-#else
-inline bool onAicaThread() { return false; }
-inline void sync() {}
-inline void stop() {}
-inline void requestSh4IntUpdate() {}
-#endif
 }
 }

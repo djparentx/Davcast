@@ -510,7 +510,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
          { "16",  NULL },
          { NULL, NULL },
       },
-      "4",
+      "8",
    },
    {
       CORE_OPTION_NAME "_texture_filtering",
@@ -658,9 +658,9 @@ struct retro_core_option_v2_definition option_defs_us[] = {
          { NULL, NULL },
       },
 #ifdef LOW_END
-      "some",
+      "more",
 #else
-      "disabled",
+      "more",
 #endif
    },
    {
@@ -793,7 +793,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
          { "500", "500 MHz" },
          { NULL, NULL },
       },
-      "200",
+      "150",
    },
    {
       CORE_OPTION_NAME "_custom_textures",

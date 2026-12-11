@@ -52,7 +52,6 @@ struct IdleLoop
 	u32 pr;
 };
 
-#ifndef LIBRETRO
 // Called by the dynarec before compiling a block. Returns the descriptor to pass to check() if the block is a wait loop head.
 IdleLoop *match(const RuntimeBlockInfo *block);
 // Called by the generated code at the start of a matched block, after the block cycles have been subtracted
@@ -66,11 +65,5 @@ void check(IdleLoop *loop, Sh4Context *ctx);
 bool matchWince(const RuntimeBlockInfo *block);
 // Called by the generated code at the start of the "jsr @r8 (OEMIdle)" block
 void checkWince(Sh4Context *ctx);
-#else
-inline IdleLoop *match(const RuntimeBlockInfo *) { return nullptr; }
-inline void check(IdleLoop *, Sh4Context *) {}
-inline bool matchWince(const RuntimeBlockInfo *) { return false; }
-inline void checkWince(Sh4Context *) {}
-#endif
 
 }
