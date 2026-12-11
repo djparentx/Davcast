@@ -92,6 +92,7 @@ struct PollLoop
 //   DAVCAST_SPINREPS=N		repeated passes in a row needed before skipping (default 1)
 //   DAVCAST_SPINCAP=N		skip at most N sh4 cycles at a time (default 0: up to the next scheduler event)
 //   DAVCAST_SPINSTACK=N		also compare N bytes at r15 (max 256, default 0): loops counting on the stack aren't waits
+//   DAVCAST_SPINMINHIT=N		after 1024 visits, disable a loop whose repeats are under N% of its visits (default 0: off)
 static constexpr u32 SPIN_STACK_WORDS = 64;
 struct SpinState
 {
@@ -107,6 +108,7 @@ struct SpinLoop
 	u32 vaddr;
 	u32 checks;
 	u32 hits;
+	u32 visits;			// all visits (DAVCAST_SPINMINHIT)
 	bool valid;
 	u32 streak;			// consecutive repeated passes (DAVCAST_SPINREPS)
 	u64 time;			// sh4 cycle time of the previous visit

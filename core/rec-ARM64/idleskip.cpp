@@ -530,6 +530,7 @@ void checkPoll(PollLoop *loop, Sh4Context *ctx)
 // DavCast: spin loop skip (see idleskip.h)
 static constexpr u32 SPIN_MAX_BACK = 1024;			// bytes between the back-edge block and the loop start
 static constexpr u32 SPIN_DISABLE_CHECKS = 256;	// visits without a repeated state before giving up
+static constexpr u32 SPIN_MINHIT_VISITS = 1024;	// visits before DAVCAST_SPINMINHIT judges a loop
 
 static bool spinEnabled()
 {
@@ -569,6 +570,7 @@ static const std::vector<u32>& spinDeny() { static const std::vector<u32> l = en
 static u64 spinMaxPass() { static const u64 v = envU32("DAVCAST_SPINPASS", 8192); return v; }
 static u32 spinReps() { static const u32 v = std::max<u32>(1, envU32("DAVCAST_SPINREPS", 1)); return v; }
 static u32 spinCap() { static const u32 v = envU32("DAVCAST_SPINCAP", 0); return v; }
+static u32 spinMinHit() { static const u32 v = envU32("DAVCAST_SPINMINHIT", 0); return v; }
 static u32 spinStackWords() { static const u32 v = std::min<u32>(SPIN_STACK_WORDS, envU32("DAVCAST_SPINSTACK", 0) / 4); return v; }
 
 static bool inList(const std::vector<u32>& list, u32 addr) {
@@ -681,6 +683,7 @@ void checkSpin(SpinLoop *loop, Sh4Context *ctx)
 	perf::onSpin(perf::SpCheck);
 	spinDump();
 	loop->iVisits++;
+	loop->visits++;
 	if (!ctx->CpuRunning)
 	{
 		loop->valid = false;
@@ -705,6 +708,12 @@ void checkSpin(SpinLoop *loop, Sh4Context *ctx)
 	{
 		loop->streak = 0;
 		if (loop->hits == 0 && ++loop->checks >= SPIN_DISABLE_CHECKS)
+		{
+			loop->enabled = 0;
+			perf::onSpin(perf::SpDisable);
+		}
+		// too few repeats to pay for the check (DAVCAST_SPINMINHIT)
+		else if (spinMinHit() != 0 && loop->visits >= SPIN_MINHIT_VISITS && (u64)loop->hits * 100 < (u64)loop->visits * spinMinHit())
 		{
 			loop->enabled = 0;
 			perf::onSpin(perf::SpDisable);

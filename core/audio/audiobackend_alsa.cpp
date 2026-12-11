@@ -3,6 +3,7 @@
 #include <alsa/asoundlib.h>
 #include "cfg/cfg.h"
 #include "cfg/option.h"
+#include "oslib/oslib.h"
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -327,6 +328,7 @@ public:
 
 	void writerLoop()
 	{
+		ThreadName _("DavCast-alsa");
 		std::vector<u32> chunk(SAMPLE_COUNT);
 		std::vector<float> stIn(SAMPLE_COUNT * 2);
 		std::vector<float> stOut(STRETCH_OUT_FRAMES * 2);
