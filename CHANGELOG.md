@@ -41,6 +41,9 @@
 - Self-modifying code blocks use the direct MMU window
 - Operand cache address array stores handled directly
 
+## Per-game fixes
+- Sega Rally 2 (USA): runs at 30 fps (built-in cheat)
+
 ## Display
 - Vulkan rotation for portrait panels, no extra pass
 - Vulkan is the default renderer, with OpenGL fallback
