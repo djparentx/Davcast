@@ -9,7 +9,6 @@
 - Sound emulation on its own thread
 - CHD hunk cache with background read-ahead
 - Vulkan: depth is written by the vertex shader instead of per pixel, so the GPU's early depth/stencil tests work (not used for Naomi 2 or native depth interpolation)
-- 2K2 World Series Baseball: about 35% → about 57% speed (21 → about 34.5 fps); GPU wait now about zero
 
 ## Speed (All games)
 - On-chip RAM mapped straight into fast memory, no slow path per access
