@@ -17,6 +17,7 @@
 - Smaller store queue address memo (8 entries)
 - Compiled blocks start on a 32-byte boundary
 - Profile-guided optimization (PGO)
+- Double precision FPU ops compiled inline, no interpreter call
 
 ## Speed (WinCE / Full MMU games)
 - Direct MMU: one address window per guest ASID; main RAM pages mapped straight into it
