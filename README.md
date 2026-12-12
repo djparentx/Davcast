@@ -32,13 +32,19 @@ Flycast is derived from [reicast](https://github.com/skmp/reicast-emulator). Cre
 
 ### Build a release tag
 
+DavCast includes a profile-guided optimization (PGO) profile in `pgo/davcast-pgo.tar.gz`. It was recorded on an RK3326 handheld. The compiler reads it during the build; the built binary does not need it. It only works with gcc 14 (Debian Trixie) on aarch64 with the flags below; other compilers or versions ignore it with a warning.
+
 ```
 $ git clone --recursive --branch v1.0.0 https://github.com/djparentx/Davcast.git
 $ cd Davcast
+$ mkdir pgo-data && tar -xzf pgo/davcast-pgo.tar.gz -C pgo-data
 $ mkdir build && cd build
-$ cmake ..
+$ FLAGS="-Ofast -march=armv8-a+crc -mtune=cortex-a35 -ftree-vectorize -funsafe-math-optimizations -DNDEBUG -fprofile-use=$PWD/../pgo-data -fprofile-prefix-path=$PWD -fprofile-partial-training -fprofile-correction -Wno-error=coverage-mismatch"
+$ cmake .. -DCMAKE_BUILD_TYPE=Release -DUSE_GLES=ON -DUSE_VULKAN=ON -DCMAKE_C_FLAGS="$FLAGS" -DCMAKE_CXX_FLAGS="$FLAGS"
 $ make
 ```
+
+To build without PGO, skip the `tar` step and leave out the `-fprofile-*` and `-Wno-error=coverage-mismatch` flags.
 
 To use the tag in a build file or workflow, clone with `--branch v1.0.0` instead of `main`.
 
