@@ -541,6 +541,28 @@ static void rally2Fix(Event event, void *param)
 	}
 	if (frame == 600 || frame == 1800)
 		rally2Scan(frame);
+	// diagnostic (R2DUMP): main RAM to davcast_ram.bin at frame 600
+	static const bool dump = getenv("DAVCAST_R2DUMP") != nullptr;
+	if (dump && frame == 600)
+	{
+		FILE *f = fopen("davcast_ram.bin", "wb");
+		if (f != nullptr)
+		{
+			for (u32 off = 0; off < 0x01000000; off += 4)
+			{
+				const u32 w = ReadMem32_nommu(0x8C000000 + off);
+				fwrite(&w, 4, 1, f);
+			}
+			fclose(f);
+			NOTICE_LOG(COMMON, "R2DUMP frame %u written davcast_ram.bin", frame);
+		}
+		else
+			WARN_LOG(COMMON, "R2DUMP cannot open davcast_ram.bin");
+	}
+	// diagnostic (R2OFF): no writes
+	static const bool off = getenv("DAVCAST_R2OFF") != nullptr;
+	if (off)
+		return;
 	for (int i = 0; i < 2; i++)
 		WriteMem8_nommu(addrs[i], values[i]);
 }
