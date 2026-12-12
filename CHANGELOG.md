@@ -1,4 +1,4 @@
-# DavCast Changelog
+# DavCast Changelog - built from Flycast v2.7
 
 ## Performance
 - Idle loop skipping
