@@ -470,6 +470,44 @@ static void pokeCallback(Event event, void *param)
 		WriteMem8_nommu(0x8C000000 + poke.first, poke.second);
 }
 
+// DavCast: diagnostic (R2SCAN): find pointers to the Rally 2 30 fps structure and where the structure sits
+static void rally2Scan(u32 frame)
+{
+	constexpr u32 size = 0x01000000;
+	std::vector<u8> ram(size);
+	for (u32 off = 0; off < size; off += 4)
+	{
+		const u32 w = ReadMem32_nommu(0x8C000000 + off);
+		memcpy(&ram[off], &w, 4);
+	}
+	int hits = 0;
+	for (u32 off = 0; off < size && hits < 24; off += 4)
+	{
+		u32 w;
+		memcpy(&w, &ram[off], 4);
+		const u32 a = w & 0x1FFFFFFF;
+		if (a >= 0x0CA63000 && a < 0x0CA64000)
+		{
+			NOTICE_LOG(COMMON, "R2SCAN frame %u ptr at %08x value %08x rel %d", frame, 0x8C000000 + off, w,
+					(int)(a - 0x0CA637BF));
+			hits++;
+		}
+	}
+	static const u8 pat1[] = { 0x00, 0xe0, 0x28, 0x19, 0x00, 0x60 };
+	static const u8 pat2[] = { 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x80 };
+	const struct { const u8 *p; u32 len; int id; } pats[] = { { pat1, sizeof(pat1), 1 }, { pat2, sizeof(pat2), 2 } };
+	for (const auto& pt : pats)
+	{
+		hits = 0;
+		for (u32 off = 0; off + pt.len <= size && hits < 16; off++)
+			if (memcmp(&ram[off], pt.p, pt.len) == 0)
+			{
+				NOTICE_LOG(COMMON, "R2SCAN frame %u pat%d at %08x", frame, pt.id, 0x8C000000 + off);
+				hits++;
+			}
+	}
+}
+
 // DavCast: per-game fixes, always on (not cheats: no cheat file, cheat menu or setting turns them off)
 static void rally2Fix(Event event, void *param)
 {
@@ -501,6 +539,8 @@ static void rally2Fix(Event event, void *param)
 					frame, addrs[i], before[i], values[i], changed[i], notZero[i], hex);
 		}
 	}
+	if (frame == 600 || frame == 1800)
+		rally2Scan(frame);
 	for (int i = 0; i < 2; i++)
 		WriteMem8_nommu(addrs[i], values[i]);
 }
