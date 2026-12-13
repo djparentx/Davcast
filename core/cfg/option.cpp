@@ -147,7 +147,7 @@ Option<bool> RamMod32MB("Dreamcast.RamMod32MB", false);
 Option<bool> OpenGlChecks("OpenGlChecks", false, "validate");
 
 Option<std::vector<std::string>, false> ContentPath("Dreamcast.ContentPath");
-Option<std::vector<std::string>, false> BiosPath("Dreamcast.BiosPath");
+Option<std::vector<std::string>, false> BiosPath("Dreamcast.BiosPath", { "/roms2/bios/dc", "/roms/bios/dc" });
 Option<std::string, false> VMUPath("Dreamcast.VMUPath");
 Option<std::vector<std::string>, false> SavestatePath("Dreamcast.SavestatePath");
 Option<std::string, false> SavePath("Dreamcast.SavePath");
