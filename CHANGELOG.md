@@ -86,3 +86,4 @@
 - Data in /home/ark/.local/share/davcast/
 - Game state files in /$directory/dreamcast/davcast/
 - davcast.log now written to /opt/davcast/davcast.log (falls back to $HOME)
+- BIOS files go in /rom/bios/dc/ or /roms2/bios/dc/
