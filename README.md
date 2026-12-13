@@ -133,6 +133,9 @@ To use the tag in a build file or workflow, clone with `--branch v1.0.0` instead
 - B works as Back in menus
 - Fixed triggers on gamepads whose triggers are buttons
 
+### BIOS
+- BIOS files go in /rom/bios/dc/ or /roms2/bios/dc/
+
 ### Changes
 - RetroAchievements hidden
 - Config and mappings in /home/ark/.config/davcast/
